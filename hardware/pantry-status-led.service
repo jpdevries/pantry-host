@@ -1,0 +1,27 @@
+[Unit]
+Description=Pantry status LED (RGB GPIO indicator for pantry-server lifecycle)
+Documentation=https://github.com/austin-liminal/pantry-host
+# The boot "heartbeat" is driven by the kernel (pantry-status-led.dtbo sets
+# blue's default-trigger=heartbeat), so this daemon does NOT need to start early
+# to show liveness — it just switches the LED to green/red once it can reach the
+# server. Kept light (no gpiozero), runs after the server is on its way up.
+After=pantry-server.service
+
+[Service]
+Type=simple
+# Runs as root to write /sys/class/leds/*. It only touches sysfs + reads GPIO3.
+ExecStart=/usr/bin/python3 /home/pi/server/pantry-status-led.py
+Environment=STATUS_LED_PORT=80
+Environment=STATUS_LED_TIMEOUT=45
+# Power button on GPIO3: hold this long for a clean poweroff.
+Environment=STATUS_LED_HOLD_SECS=1.2
+Restart=on-failure
+RestartSec=2s
+# Leave headroom for the brief shutdown blink on stop.
+TimeoutStopSec=5s
+# Never compete with the server for the single core.
+Nice=10
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=multi-user.target

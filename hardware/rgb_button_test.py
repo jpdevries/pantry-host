@@ -15,7 +15,8 @@ from gpiozero import RGBLED, Button
 import time
 
 # active_high=True (default) is correct for a common-cathode LED: HIGH = on.
-led = RGBLED(red=17, green=27, blue=22)
+# Verified leg order (single-pin test): GPIO17=red, GPIO22=green, GPIO27=blue.
+led = RGBLED(red=17, green=22, blue=27)
 # pull_up=True (default): the pin idles HIGH, pressed pulls it LOW.
 btn = Button(3)
 

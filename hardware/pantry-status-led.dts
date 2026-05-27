@@ -1,0 +1,50 @@
+/dts-v1/;
+/plugin/;
+
+/* pantry-status-led overlay — exposes the breadboard RGB LED as three kernel
+ * gpio-leds so the boot indicator is driven by the kernel (zero userspace CPU,
+ * lit ~1-2s into boot, before systemd). Common-cathode LED, one resistor per
+ * leg, active-high. Verified leg order: GPIO17=red, GPIO22=green, GPIO27=blue.
+ *
+ * blue carries linux,default-trigger = "timer" → the kernel blinks it from
+ * early boot as the "booting / alive" signal (gpio-leds are on/off only, so an
+ * even blink, not a fade). pantry-status-led.service takes over once it can
+ * tell whether pantry-server is up (solid green / blink red).
+ *
+ * Build:  dtc -@ -I dts -O dtb -o pantry-status-led.dtbo pantry-status-led.dts
+ * Enable: dtoverlay=pantry-status-led  (config.txt) + .dtbo in overlays/
+ *
+ * BCM2835 (Pi Zero W). For a Pi 3 (BCM2837) change the compatible string.
+ */
+
+/ {
+	compatible = "brcm,bcm2835";
+
+	fragment@0 {
+		target-path = "/";
+		__overlay__ {
+			pantry_status_leds {
+				compatible = "gpio-leds";
+
+				pantry_led_red {
+					label = "pantry:red";
+					gpios = <&gpio 17 0>;	/* active high */
+					default-state = "off";
+				};
+
+				pantry_led_green {
+					label = "pantry:green";
+					gpios = <&gpio 22 0>;
+					default-state = "off";
+				};
+
+				pantry_led_blue {
+					label = "pantry:blue";
+					gpios = <&gpio 27 0>;
+					/* steady kernel blink during boot (gpio-leds can't fade) */
+					linux,default-trigger = "timer";
+				};
+			};
+		};
+	};
+};

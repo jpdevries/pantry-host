@@ -207,7 +207,27 @@ etc. without `sudo`.
 /lib/modules/<release>-pantry-v6/             (custom-kernel modules)
 /boot/firmware/config.txt                     (kernel=kernel-pantry.img, auto_initramfs=0, headless)
 /etc/modprobe.d/pantry-headless.conf          (blacklist audio/camera/v4l2/drm)
+/boot/firmware/overlays/pantry-status-led.dtbo (RGB status LED as kernel gpio-leds; optional)
+/home/pi/server/pantry-status-led.py          (status-LED daemon — ready/error/shutdown + power button)
+/etc/systemd/system/pantry-status-led.service (from hardware/; dtoverlay=pantry-status-led in config.txt)
 ```
+
+### Status LED (optional hardware)
+
+If a breadboard RGB LED (common cathode; **GPIO17=R, GPIO22=G, GPIO27=B**, one
+resistor per leg) and a momentary **power button on GPIO3** are wired per the
+repo's top-level `hardware/` dir, the build bakes in a status indicator:
+
+- **Boot:** blue blinks from ~1-2s — kernel-driven via the `leds-gpio` overlay
+  (blue's `default-trigger=timer`), at **zero CPU cost**, before any userspace.
+- **Ready:** solid green once `pantry-server` answers on :80.
+- **Error:** blinking red if the server never comes up within 45s (dead-man's switch).
+- **Shutdown:** a steady green pulse (kernel `timer` trigger, so it survives the
+  daemon exiting) until power is cut. Holding the button **1.2s** = clean poweroff.
+
+`gpio-leds` are on/off only (no PWM fade) — the "pulses" are even blinks. It's
+**harmless on a stock Pi** with nothing wired (drives bare pins; GPIO3 idles high
+on its onboard pull-up), and the whole feature is skipped if `hardware/` is absent.
 
 Everything else is stock Raspberry Pi OS Lite (Bookworm, 32-bit armhf). The
 custom kernel is built from `raspberrypi/linux` and skipped with `--no-kernel`

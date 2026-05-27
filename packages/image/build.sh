@@ -28,6 +28,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 SERVER_DIR="$REPO_ROOT/packages/server"
+HARDWARE_DIR="$REPO_ROOT/hardware"   # status-LED overlay + daemon (optional)
 WORK_DIR="$SCRIPT_DIR/work"
 DIST_DIR="$SCRIPT_DIR/dist"
 ENV_FILE="$SCRIPT_DIR/.env.image"
@@ -303,6 +304,13 @@ if [ -n "${KERNEL_OUT:-}" ]; then
   KERNEL_RUN_ARGS=( -v "$KERNEL_OUT:/work/kernel:ro" -e KERNEL_DIR=/work/kernel )
 fi
 
+# Status-LED overlay + daemon (packages/../hardware). Same array guard so a
+# checkout without the hardware dir just skips it — customize.sh no-ops then.
+HW_RUN_ARGS=()
+if [ -d "$HARDWARE_DIR" ]; then
+  HW_RUN_ARGS=( -v "$HARDWARE_DIR:/work/hardware:ro" -e HARDWARE_DIR=/work/hardware )
+fi
+
 # Bind-mount paths into the container. /work/image.img must be the same
 # device that the host writes to, so the customized data lands back here.
 log "running customizer (this takes a few minutes under QEMU)"
@@ -312,6 +320,7 @@ docker run --rm --privileged \
   -v "$TAILSCALE_DEB:/work/tailscale.deb:ro" \
   -v "$SERVER_DIR:/work/server:ro" \
   ${KERNEL_RUN_ARGS[@]+"${KERNEL_RUN_ARGS[@]}"} \
+  ${HW_RUN_ARGS[@]+"${HW_RUN_ARGS[@]}"} \
   -e IMAGE_PATH=/work/image.img \
   -e BINARY_PATH=/work/pantry-server \
   -e TAILSCALE_DEB_PATH=/work/tailscale.deb \

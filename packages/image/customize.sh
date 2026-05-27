@@ -177,6 +177,47 @@ mkdir -p "$MOUNT_ROOT/etc/systemd/system/multi-user.target.wants"
 ln -sf /etc/systemd/system/pantry-server.service \
   "$MOUNT_ROOT/etc/systemd/system/multi-user.target.wants/pantry-server.service"
 
+# Status LED (optional) ------------------------------------------------------
+# A breadboard RGB LED (common cathode; GPIO17=R/22=G/27=B) + power button
+# (GPIO3), wired per the repo's hardware/ dir. The boot indicator is kernel-
+# driven: pantry-status-led.dtbo exposes the pins as gpio-leds with blue on a
+# "timer" trigger, so it blinks from early boot at ZERO CPU cost — before any
+# userspace runs (which is why we don't drive it from the daemon: that would
+# burn the single ARMv6 core during the boot window). pantry-status-led.service
+# (runs as root, no gpiozero — just writes /sys/class/leds) then shows solid
+# green once the server answers on :80, blinking red if it never comes up within
+# 45s, and a green pulse on shutdown; holding the button 1.2s = clean poweroff.
+# Harmless on a stock Pi with nothing wired: it drives bare pins, and GPIO3
+# idles high on its onboard pull-up so the button never false-fires. Skipped
+# cleanly when the hardware dir or dtc is absent.
+if [ -n "${HARDWARE_DIR:-}" ] && [ -f "$HARDWARE_DIR/pantry-status-led.dts" ]; then
+  if command -v dtc >/dev/null 2>&1; then
+    log "installing status-LED overlay + daemon"
+    dtc -@ -I dts -O dtb \
+      -o "$MOUNT_ROOT/boot/firmware/overlays/pantry-status-led.dtbo" \
+      "$HARDWARE_DIR/pantry-status-led.dts" 2>/dev/null \
+      || warn "dtc failed to compile pantry-status-led.dts — skipping LED overlay"
+  else
+    warn "dtc not found in builder image — skipping status LED (rebuild the builder; it now installs device-tree-compiler)"
+  fi
+  if [ -f "$MOUNT_ROOT/boot/firmware/overlays/pantry-status-led.dtbo" ]; then
+    CFG="$MOUNT_ROOT/boot/firmware/config.txt"
+    if [ -f "$CFG" ] && ! grep -q '^dtoverlay=pantry-status-led' "$CFG"; then
+      printf '\n# Pantry status LED (kernel-driven blink on boot)\ndtoverlay=pantry-status-led\n' >> "$CFG"
+    fi
+    # Daemon lives beside pantry-server; the chown -R 1000:1000 at the end of
+    # this script fixes its ownership along with the rest of /home/$USERNAME.
+    install -m 0755 "$HARDWARE_DIR/pantry-status-led.py" \
+      "$MOUNT_ROOT/home/$USERNAME/server/pantry-status-led.py"
+    install -m 0644 "$HARDWARE_DIR/pantry-status-led.service" \
+      "$MOUNT_ROOT/etc/systemd/system/pantry-status-led.service"
+    ln -sf /etc/systemd/system/pantry-status-led.service \
+      "$MOUNT_ROOT/etc/systemd/system/multi-user.target.wants/pantry-status-led.service"
+  fi
+else
+  log "no hardware/ dir present — skipping status LED"
+fi
+
 # Tailscale ------------------------------------------------------------------
 # dpkg-deb -x just extracts data.tar.* into the rootfs. We then run the
 # postinst manually through qemu+chroot to register systemd units, create

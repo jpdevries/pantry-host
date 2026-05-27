@@ -18,6 +18,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     python3 \
     ca-certificates \
     file \
+    device-tree-compiler \
  && rm -rf /var/lib/apt/lists/*
 
 COPY customize.sh /usr/local/bin/customize.sh

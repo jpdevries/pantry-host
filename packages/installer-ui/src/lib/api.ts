@@ -9,6 +9,7 @@ export type IntegrationState =
 export interface SetupStatus {
   complete: boolean;
   integrations: {
+    wifi: IntegrationState;
     tailscale: IntegrationState;
     bluesky: IntegrationState;
   };
@@ -34,8 +35,28 @@ export type BlueskyState =
   | { state: 'not_configured' }
   | { state: 'configured'; handle: string; did: string };
 
+export type WifiState =
+  | { state: 'unavailable'; reason: string }
+  | { state: 'connecting'; ssid: string }
+  | { state: 'connected'; ssid: string; signal: number | null; connectivity: string }
+  | { state: 'failed'; ssid: string | null; reason: string }
+  | { state: 'disconnected' };
+
+export interface WifiNetwork {
+  ssid: string;
+  signal: number;
+  security: string;
+}
+
 export const api = {
   getSetupStatus: () => request<SetupStatus>('/api/setup-status'),
+  getWifiStatus: () => request<WifiState>('/api/wifi/status'),
+  scanWifi: () => request<{ networks: WifiNetwork[] }>('/api/wifi/scan'),
+  connectWifi: (ssid: string, psk: string) =>
+    request<WifiState>('/api/wifi/connect', {
+      method: 'POST',
+      body: JSON.stringify({ ssid, psk }),
+    }),
   finishSetup: () => request<void>('/api/setup-complete', { method: 'POST', body: '{}' }),
   resetSetup: () => request<void>('/api/setup-complete', { method: 'POST', body: JSON.stringify({ reset: true }) }),
   getTailscaleStatus: () => request<TailscaleState>('/api/tailscale/status'),

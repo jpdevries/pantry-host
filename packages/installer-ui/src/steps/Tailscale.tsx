@@ -96,12 +96,12 @@ export default function Tailscale() {
       });
   }
 
-  const back = { label: 'Back', onClick: () => navigate('/') };
+  const back = { label: 'Back', onClick: () => navigate('/wifi') };
   const next = { label: 'Continue', onClick: () => navigate('/bluesky') };
 
   if (!state) {
     return (
-      <WizardShell stepIndex={2} totalSteps={4} title="Remote access" back={back} primary={{ label: 'Continue', onClick: next.onClick, disabled: true }}>
+      <WizardShell stepIndex={3} totalSteps={5} title="Remote access" back={back} primary={{ label: 'Continue', onClick: next.onClick, disabled: true }}>
         <p className="text-[var(--color-text-secondary)]">Checking…</p>
       </WizardShell>
     );
@@ -109,8 +109,8 @@ export default function Tailscale() {
 
   return (
     <WizardShell
-      stepIndex={2}
-      totalSteps={4}
+      stepIndex={3}
+      totalSteps={5}
       title="Remote access"
       back={back}
       skip={state.state === 'configured' ? undefined : { label: 'Skip for now', onClick: next.onClick }}

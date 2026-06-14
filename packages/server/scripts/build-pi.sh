@@ -122,7 +122,10 @@ mkdir -p "$DIST_DIR"
 # Run the frontend build + sync once, up front: every per-target cargo build
 # embeds the same static/ tree (it's the same SPA on armv6/armv7/arm64).
 if (( DO_BUILD && DO_FRONTEND )); then
-  echo "==> rebuilding frontend (packages/app) and syncing to static/"
+  echo "==> rebuilding frontend (packages/app + installer-ui) and syncing to static/"
+  # sync-frontend.sh --build rebuilds BOTH the Rex app and the installer-ui
+  # Vite SPA (→ static/installer/) before mirroring, so a cargo build can never
+  # bake in a stale installer bundle (e.g. one missing the WiFi step).
   "$SYNC_FRONTEND" --build
 fi
 

@@ -72,8 +72,8 @@ export default function Bluesky() {
   if (!state) {
     return (
       <WizardShell
-        stepIndex={3}
-        totalSteps={4}
+        stepIndex={4}
+        totalSteps={5}
         title="Bluesky sharing"
         back={back}
         primary={{ label: 'Continue', onClick: next.onClick, disabled: true }}
@@ -85,8 +85,8 @@ export default function Bluesky() {
 
   return (
     <WizardShell
-      stepIndex={3}
-      totalSteps={4}
+      stepIndex={4}
+      totalSteps={5}
       title="Bluesky sharing"
       back={back}
       skip={state.state === 'configured' ? undefined : { label: 'Skip for now', onClick: next.onClick }}

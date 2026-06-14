@@ -33,6 +33,7 @@ use crate::auth::is_owner;
 use crate::bluesky::{read_status as read_bluesky, BlueskyState};
 use crate::routes::settings::{read_overrides, write_overrides};
 use crate::tailscale::{read_status, TailscaleState};
+use crate::wifi::{read_status as read_wifi, WifiState};
 use crate::AppState;
 
 const SETUP_COMPLETE_KEY: &str = "SETUP_COMPLETE";
@@ -46,6 +47,7 @@ pub(crate) fn is_setup_complete(state: &AppState) -> bool {
 
 pub async fn setup_status(State(state): State<Arc<AppState>>) -> Response {
     let complete = is_setup_complete(&state);
+    let wifi = wifi_for_summary(&state).await;
     let tailscale = tailscale_for_summary(&state).await;
     let bluesky = bluesky_for_summary(&state);
     (
@@ -54,12 +56,32 @@ pub async fn setup_status(State(state): State<Arc<AppState>>) -> Response {
         Json(json!({
             "complete": complete,
             "integrations": {
+                "wifi":      wifi,
                 "tailscale": tailscale,
                 "bluesky":   bluesky,
             },
         })),
     )
         .into_response()
+}
+
+/// Project the WifiState onto the smaller summary shape the installer's
+/// Summary page renders — same shape Tailscale/Bluesky use. `Disconnected`
+/// collapses to "not_configured" so a Pi with no WiFi yet reads as un-set-up.
+async fn wifi_for_summary(state: &Arc<AppState>) -> serde_json::Value {
+    let info = state.wifi.clone();
+    let connect = std::sync::Arc::clone(&state.wifi_connect);
+    let s = tokio::task::spawn_blocking(move || read_wifi(info.as_ref(), &connect))
+        .await
+        .unwrap_or(WifiState::Disconnected);
+    match s {
+        WifiState::Unavailable { reason } => json!({ "state": "unavailable", "reason": reason }),
+        WifiState::Connecting { ssid } => json!({ "state": "connecting", "label": ssid }),
+        WifiState::Connected { ssid, .. } => json!({ "state": "connected", "label": ssid }),
+        // A failed/idle WiFi just reads as "not set up" on the glance view; the
+        // failure reason belongs on the WiFi step, not the summary row.
+        WifiState::Failed { .. } | WifiState::Disconnected => json!({ "state": "not_configured" }),
+    }
 }
 
 /// Project the bluesky state onto the smaller summary shape the

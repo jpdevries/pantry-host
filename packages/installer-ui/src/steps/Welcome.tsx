@@ -6,14 +6,23 @@ export default function Welcome() {
   return (
     <WizardShell
       stepIndex={1}
-      totalSteps={4}
+      totalSteps={5}
       title="Welcome to your pantry."
-      primary={{ label: 'Get started', onClick: () => navigate('/tailscale') }}
+      primary={{ label: 'Get started', onClick: () => navigate('/wifi') }}
     >
       <p className="text-lg text-[var(--color-text-secondary)] mb-6">
         Let's get a few things set up — it'll take about two minutes.
       </p>
       <ul className="space-y-3 text-[var(--color-text-primary)]">
+        <li className="flex items-start gap-3">
+          <span className="mt-1 inline-block h-2 w-2 rounded-full bg-[var(--color-accent)]" aria-hidden="true" />
+          <span>
+            <span className="font-semibold">WiFi.</span>{' '}
+            <span className="text-[var(--color-text-secondary)]">
+              Confirm the network your pantry is on, or switch it to a different one.
+            </span>
+          </span>
+        </li>
         <li className="flex items-start gap-3">
           <span className="mt-1 inline-block h-2 w-2 rounded-full bg-[var(--color-accent)]" aria-hidden="true" />
           <span>

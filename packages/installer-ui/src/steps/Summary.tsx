@@ -8,6 +8,7 @@ interface Props {
   /** Initial snapshot from App-level fetch. Summary re-fetches on mount
    *  to pick up any changes the user made in earlier steps; the prop is
    *  used as the optimistic first render so we don't flash a spinner. */
+  wifi: IntegrationState;
   tailscale: IntegrationState;
   bluesky: IntegrationState;
 }
@@ -27,10 +28,15 @@ function describe(label: string, state: IntegrationState): { headline: string; s
   }
 }
 
-export default function Summary({ tailscale: initialTailscale, bluesky: initialBluesky }: Props) {
+export default function Summary({
+  wifi: initialWifi,
+  tailscale: initialTailscale,
+  bluesky: initialBluesky,
+}: Props) {
   const navigate = useNavigate();
   const [finishing, setFinishing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [wifi, setWifi] = useState<IntegrationState>(initialWifi);
   const [tailscale, setTailscale] = useState<IntegrationState>(initialTailscale);
   const [bluesky, setBluesky] = useState<IntegrationState>(initialBluesky);
 
@@ -43,6 +49,7 @@ export default function Summary({ tailscale: initialTailscale, bluesky: initialB
       .getSetupStatus()
       .then((s: SetupStatus) => {
         if (cancelled) return;
+        setWifi(s.integrations.wifi);
         setTailscale(s.integrations.tailscale);
         setBluesky(s.integrations.bluesky);
       })
@@ -94,14 +101,15 @@ export default function Summary({ tailscale: initialTailscale, bluesky: initialB
   }
 
   const rows = [
+    { key: 'wifi', label: 'WiFi', ...describe('WiFi', wifi) },
     { key: 'tailscale', label: 'Remote access', ...describe('Remote access', tailscale) },
     { key: 'bluesky', label: 'Bluesky sharing', ...describe('Bluesky sharing', bluesky) },
   ];
 
   return (
     <WizardShell
-      stepIndex={4}
-      totalSteps={4}
+      stepIndex={5}
+      totalSteps={5}
       title="Your pantry is ready."
       back={{ label: 'Back', onClick: () => navigate('/bluesky') }}
       primary={{ label: finishing ? 'Opening…' : 'Open Pantry Host', onClick: finish, disabled: finishing }}

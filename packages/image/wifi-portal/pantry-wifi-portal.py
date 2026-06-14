@@ -201,13 +201,20 @@ def raise_ap(ssid):
     — useless for a headless captive portal a user has to *join* with no creds.
     Shared mode gives DHCP + DNS on 10.42.0.1 and reads the captive DNS file
     above. autoconnect=no so a reboot never re-raises it; ipv6 disabled (the
-    single 2.4 GHz radio is v4-only here)."""
+    single 2.4 GHz radio is v4-only here). powersave=2 (disabled) works around a
+    brcmfmac quirk that enables PS even in AP mode (dmesg:
+    "brcmf_cfg80211_set_power_mgmt: power save enabled" on wlan0) — PS on a
+    SoftAP hurts discoverability/responsiveness (a likely reason scans missed the
+    AP). SCOPED TO THIS AP CONNECTION ONLY: the in-app reconfigure path's
+    pantry-<ssid> client profiles (packages/server/src/wifi.rs) are left at the
+    NM default so a client may still power-save."""
     nm(["connection", "delete", AP_CON_NAME])  # idempotent reset (no-op first time)
     add = nm([
         "connection", "add", "type", "wifi", "ifname", AP_IFACE,
         "con-name", AP_CON_NAME, "autoconnect", "no", "ssid", ssid,
         "mode", "ap",
         "802-11-wireless.band", "bg",
+        "802-11-wireless.powersave", "2",  # 2 = disable PS (AP-only, see above)
         "ipv4.method", "shared",
         "ipv6.method", "disabled",
     ])

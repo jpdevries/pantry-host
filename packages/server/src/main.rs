@@ -30,6 +30,7 @@ mod routes;
 mod scrape;
 mod tailscale;
 mod units;
+mod wifi;
 
 use std::sync::Mutex;
 
@@ -37,6 +38,7 @@ use crate::config::ServerConfig;
 use crate::db::Pool;
 use crate::graphql::{build_schema, AppSchema};
 use crate::tailscale::{ConnectState, ConnectStateHandle, TailscaleInfo};
+use crate::wifi::WifiInfo;
 
 /// Shared state for axum routes. The GraphQL schema already has the pool +
 /// http client + config in its `.data()` slot; the same handles live here so
@@ -54,6 +56,13 @@ pub struct AppState {
     /// In-flight `tailscale up` state shared between the connect kicker
     /// and the status reader. Always present; just empty between flows.
     pub tailscale_connect: ConnectStateHandle,
+    /// Resolved `nmcli` path from the boot-time probe; `None` if NetworkManager
+    /// isn't available (dev, or the baked-creds image where NM is masked). The
+    /// installer surfaces that as the WiFi "unavailable" state.
+    pub wifi: Option<WifiInfo>,
+    /// In-flight `nmcli ... connect` state shared between the connect kicker
+    /// and the status reader. Always present; just empty between flows.
+    pub wifi_connect: crate::wifi::ConnectStateHandle,
     /// Local GraphQL port — needed by the tailscale serve check to see
     /// whether an existing serve rule already proxies to us.
     pub graphql_port: u16,
@@ -106,6 +115,15 @@ async fn main() -> anyhow::Result<()> {
         ),
     }
 
+    let wifi_info = WifiInfo::probe();
+    match &wifi_info {
+        Some(info) => tracing::info!(
+            "nmcli detected at {}; WiFi management enabled",
+            info.path.display()
+        ),
+        None => tracing::info!("nmcli not detected on PATH; installer will mark WiFi unavailable"),
+    }
+
     let state = Arc::new(AppState {
         schema,
         pool,
@@ -113,6 +131,8 @@ async fn main() -> anyhow::Result<()> {
         config,
         tailscale: tailscale_info,
         tailscale_connect: Arc::new(Mutex::new(ConnectState::default())),
+        wifi: wifi_info,
+        wifi_connect: Arc::new(Mutex::new(wifi::ConnectState::default())),
         graphql_port: port,
     });
 
@@ -157,6 +177,9 @@ async fn main() -> anyhow::Result<()> {
             "/api/tailscale/enable-serve",
             post(routes::tailscale::enable_serve_route),
         )
+        .route("/api/wifi/status", get(routes::wifi::status))
+        .route("/api/wifi/scan", get(routes::wifi::scan))
+        .route("/api/wifi/connect", post(routes::wifi::connect))
         .route("/api/bluesky/status", get(routes::bluesky::status))
         .route("/api/bluesky/connect", post(routes::bluesky::connect))
         .route("/api/bluesky/disconnect", post(routes::bluesky::disconnect))

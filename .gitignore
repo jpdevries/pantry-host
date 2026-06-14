@@ -51,3 +51,6 @@ witness-reports/
 *.db-shm
 *.sqlite
 *.sqlite3
+# Python bytecode (e.g. the packages/image/wifi-portal captive-portal daemon)
+__pycache__/
+*.pyc

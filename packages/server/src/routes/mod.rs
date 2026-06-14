@@ -10,4 +10,5 @@ pub mod settings;
 pub mod setup;
 pub mod tailscale;
 pub mod upload;
+pub mod wifi;
 pub mod wikibooks;

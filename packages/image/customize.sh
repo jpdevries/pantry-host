@@ -284,6 +284,24 @@ WantedBy=multi-user.target
 UNIT
 ln -sf /etc/systemd/system/tailscale-set-operator.service \
   "$MOUNT_ROOT/etc/systemd/system/multi-user.target.wants/tailscale-set-operator.service"
+# dnsmasq-base for the captive portal (no-creds path only) -------------------
+# NM's shared-mode AP (ipv4.method=shared) hands out DHCP + DNS via dnsmasq-base.
+# It's a NetworkManager *Recommends* (not Depends), so a --no-install-recommends
+# rootfs could ship without it — and then the portal's AP would have no DHCP and
+# be silently unreachable. Pi OS Lite normally has it, so this is usually a
+# verify-and-skip; only fetch it (in this same qemu+chroot window the tailscale
+# install used) when it's genuinely missing. Gated to the captive path so the
+# baked-creds image stays untouched.
+if [ -z "$WIFI_SSID" ] && [ -n "${PORTAL_DIR:-}" ] && [ -f "$PORTAL_DIR/pantry-wifi-portal.py" ]; then
+  if chroot "$MOUNT_ROOT" /bin/bash -c "dpkg -s dnsmasq-base >/dev/null 2>&1"; then
+    log "dnsmasq-base present (captive-portal DHCP/DNS available)"
+  else
+    log "installing dnsmasq-base (captive-portal shared-mode DHCP/DNS)"
+    chroot "$MOUNT_ROOT" /bin/bash -c \
+      "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends dnsmasq-base" \
+      || warn "could NOT install dnsmasq-base — the captive portal AP will have no DHCP/DNS and be unreachable. Install it manually or rebuild with network access."
+  fi
+fi
 
 # User account (prebaked) ----------------------------------------------------
 # Bookworm Lite ships a UID-1000 `pi` user but parks it in a "needs first-boot
@@ -506,9 +524,14 @@ fi
 # WiFi regulatory domain. firstrun.sh used to run `raspi-config nonint
 # do_wifi_country` on the device; instead we set it at the cfg80211 layer via
 # a kernel cmdline param, so the legal 2.4 GHz channels + tx power are in
-# force before wlan0 ever comes up — no runtime step required. (Baked WiFi is
-# a build-time dev convenience; the shipping flow gathers it via captive
-# portal, at which point this whole block goes away.)
+# force before wlan0 ever comes up — no runtime step required.
+#
+# Required on BOTH WiFi paths, not just the baked one: the captive portal raises
+# a 2.4 GHz AP, and a Pi left in the world regulatory domain (00) can't legally
+# beacon on most channels — the AP either fails to start or comes up crippled.
+# WIFI_COUNTRY already defaults to US at the top of this script; the `:-US`
+# below is belt-and-suspenders so this is unconditional even if that changes.
+WIFI_COUNTRY="${WIFI_COUNTRY:-US}"
 CMDLINE="$MOUNT_ROOT/boot/firmware/cmdline.txt"
 if [ -f "$CMDLINE" ] && [ -n "$WIFI_COUNTRY" ]; then
   if ! grep -q "cfg80211.ieee80211_regdom=" "$CMDLINE"; then
@@ -723,6 +746,51 @@ if [ -z "$WIFI_SSID" ]; then
     install -d -m 755 "$MOUNT_ROOT/var/lib/NetworkManager"
     printf '[main]\nWirelessEnabled=true\n' > "$NM_STATE"
   fi
+fi
+
+# Captive-portal WiFi setup (no-creds path only) -----------------------------
+# The friends-&-family image ships with no baked WiFi, so first boot raises an
+# AP and serves a portal that gathers the user's network. pantry-wifi-portal.py
+# (root, Python stdlib — same shape as pantry-status-led.py) drives nmcli; its
+# oneshot unit is ordered Before=pantry-server.service so :80 is free while it
+# runs, and a matching pantry-server drop-in (added here, this path only) makes
+# the server wait for the portal to exit before binding the freshly-joined LAN.
+# See packages/image/wifi-portal/ for the daemon + unit.
+#
+# Why two WiFi UIs by design: THIS portal must work before any network exists
+# and before pantry-server is even running, so it's a tiny self-contained
+# Python-rendered page; the richer in-app WiFi step (packages/installer-ui) is
+# the React UI pantry-server serves once the device is on the LAN, for viewing
+# and reconfiguring later. Each lives in its natural home.
+if [ -z "$WIFI_SSID" ] && [ -n "${PORTAL_DIR:-}" ] && [ -f "$PORTAL_DIR/pantry-wifi-portal.py" ]; then
+  log "installing captive-portal WiFi setup (no baked credentials)"
+
+  # Daemon lives beside pantry-server; the chown -R 1000:1000 at the end of this
+  # script fixes its ownership with the rest of /home/$USERNAME. It runs as root
+  # via its unit regardless of file ownership.
+  install -m 0755 "$PORTAL_DIR/pantry-wifi-portal.py" \
+    "$MOUNT_ROOT/home/$USERNAME/server/pantry-wifi-portal.py"
+  install -m 0644 "$PORTAL_DIR/pantry-wifi-portal.service" \
+    "$MOUNT_ROOT/etc/systemd/system/pantry-wifi-portal.service"
+  ln -sf /etc/systemd/system/pantry-wifi-portal.service \
+    "$MOUNT_ROOT/etc/systemd/system/multi-user.target.wants/pantry-wifi-portal.service"
+
+  # Make pantry-server wait for the portal oneshot to finish (it frees :80 on
+  # success, or exits instantly when WiFi is already saved). Wants= not
+  # Requires= so a portal failure never blocks the server. Captive path only —
+  # the baked-creds image never sees this drop-in.
+  mkdir -p "$MOUNT_ROOT/etc/systemd/system/pantry-server.service.d"
+  cat > "$MOUNT_ROOT/etc/systemd/system/pantry-server.service.d/wifi-portal.conf" <<'PORTALDROP'
+[Unit]
+After=pantry-wifi-portal.service
+Wants=pantry-wifi-portal.service
+PORTALDROP
+
+  # NM reads extra dnsmasq config for shared-mode APs from this dir; the daemon
+  # writes the captive `address=/#/10.42.0.1` rule into it at runtime.
+  install -d -m 755 "$MOUNT_ROOT/etc/NetworkManager/dnsmasq-shared.d"
+elif [ -z "$WIFI_SSID" ]; then
+  warn "no baked WiFi credentials and no PORTAL_DIR — image boots with NetworkManager enabled but no captive portal (set up WiFi over SSH/console)"
 fi
 
 # Enable SSH unconditionally — the user may not have set keys, but we still

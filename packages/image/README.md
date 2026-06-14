@@ -1,16 +1,16 @@
 # `packages/image` — flashable Pantry Host SD-card image
 
-Builds a Raspberry Pi OS Lite image with `pantry-server`, Tailscale, and
-auto-WiFi baked in. `dd` the result onto a microSD card, plug it into a Pi
-Zero W, and power on.
+Builds a Raspberry Pi OS Lite image with `pantry-server`, Tailscale, and WiFi.
+`dd` the result onto a microSD card, plug it into a Pi Zero W, and power on.
 
 > **First-cut scope:** original Pi Zero W (ARMv6, 512 MB). Pi Zero 2 W /
 > Pi 3 / Pi 4 will follow once the binary is built for those targets and
 > `build.sh` learns a `--target` flag.
 >
-> **Captive portal:** WiFi credentials currently come from `.env.image`
-> (gitignored). Replacing that with a captive-portal first-boot flow is a
-> follow-up — track in the project's roadmap.
+> **Two WiFi modes:** bake credentials into `.env.image` (gitignored) for a
+> fast direct-join, or leave them blank to ship a **first-boot captive portal**
+> — the device raises a `PantryHost-XXXX` AP and the user picks their network
+> in a browser. See [First boot](#first-boot).
 
 ## Prereqs
 
@@ -27,19 +27,21 @@ cp packages/image/.env.image.example packages/image/.env.image
 $EDITOR packages/image/.env.image
 ```
 
-The fields you have to fill in:
+The one thing you *must* set is a way in — `USER_PASSWORD` and/or
+`SSH_AUTHORIZED_KEYS`. Everything else has a default:
 
-| Var                  | Why                                            |
-|----------------------|------------------------------------------------|
-| `WIFI_SSID`          | Network the Pi joins on first boot             |
-| `WIFI_PSK`           | WPA2 password for that network                 |
-| `WIFI_COUNTRY`       | 2-letter regulatory domain (e.g. `US`, `GB`)   |
-| `USER_PASSWORD`      | Initial user password (gets hashed at build)   |
-| `SSH_AUTHORIZED_KEYS`| Optional — set instead of (or with) a password |
+| Var                  | Why                                              |
+|----------------------|--------------------------------------------------|
+| `USER_PASSWORD`      | Initial user password (gets hashed at build)     |
+| `SSH_AUTHORIZED_KEYS`| Set instead of (or with) a password              |
+| `WIFI_SSID`          | Network to bake in — **blank ⇒ captive portal**  |
+| `WIFI_PSK`           | WPA2 password for that network                   |
+| `WIFI_COUNTRY`       | 2-letter regulatory domain (default `US`)        |
 
-Everything else has a sensible default. `HOSTNAME` defaults to `pantry`
-(reachable at `pantry.local` over mDNS); `USERNAME` defaults to `pi`
-because the bundled systemd unit is pinned to that user.
+Leave `WIFI_SSID`/`WIFI_PSK` blank to ship the first-boot captive portal
+instead of baking a network in (see [First boot](#first-boot)). `HOSTNAME`
+defaults to `pantry` (reachable at `pantry.local` over mDNS); `USERNAME`
+defaults to `pi` because the bundled systemd unit is pinned to that user.
 
 ## Build
 
@@ -135,16 +137,38 @@ sync
 
 ## First boot
 
-Plug the card in, power on. There's **no first-boot configuration pass and
-no reboot** — hostname, WiFi, timezone, keyboard, and the user account are
-all baked into the image at build time, so the Pi boots **once**, straight
-into the normal multi-user target:
+Plug the card in, power on. There's **no first-boot configuration pass and no
+reboot** for the system config — hostname, timezone, keyboard, and the user
+account are all baked in at build time, so the Pi boots **once**, straight into
+the normal multi-user target. What happens with WiFi depends on the mode you
+built. The regulatory domain is set on both paths via the
+`cfg80211.ieee80211_regdom` kernel param appended to `cmdline.txt`.
 
-1. NetworkManager auto-connects to the baked WiFi profile
-   (`/etc/NetworkManager/system-connections/preconfigured.nmconnection`).
-   The regulatory domain is set via the `cfg80211.ieee80211_regdom` kernel
-   param appended to `cmdline.txt`.
-2. `pantry-server.service` starts — enabled offline via its
+**Baked WiFi** (`WIFI_SSID` set). The card joins your network the instant the
+interface appears: `customize.sh` masks NetworkManager and wires a lightweight
+`wpa_supplicant@wlan0` + `dhclient@wlan0` stack that associates ~20s earlier
+than NM's late, heavy startup on the single ARMv6 core. Nothing to do — it's
+online by the time `pantry-server` is up.
+
+**Captive portal** (`WIFI_SSID` blank). NetworkManager stays enabled and a
+oneshot — `pantry-wifi-portal.service` — runs first (ordered
+`Before=pantry-server.service`, so it owns port 80 while it runs):
+
+1. **Already provisioned?** A fast gate checks for a saved WiFi profile. If one
+   exists the portal exits immediately and NM autoconnects in parallel — no
+   boot penalty once the device has been set up once.
+2. **Otherwise** it raises an open `PantryHost-XXXX` AP (NM shared mode → DHCP
+   + DNS on `10.42.0.1`) and serves a sign-in page. Join the AP from a phone or
+   laptop; the OS "Sign in to network" sheet pops (captive DNS sends every
+   lookup to the portal). Pick your network, enter the password, and the device
+   switches the single radio AP→client, saves the connection (so future boots
+   auto-join), and frees port 80. A wrong password deletes the half-saved
+   profile and re-raises the AP so you can retry. WiFi is also viewable and
+   reconfigurable later from the in-app installer's WiFi step.
+
+Once WiFi is up (either mode):
+
+3. `pantry-server.service` starts — enabled offline via its
    `multi-user.target.wants` symlink. `pantry-server`
    listens on port `80` (standard HTTP) and serves both the GraphQL API and
    the embedded Rex SPA; the systemd drop-in
@@ -152,7 +176,7 @@ into the normal multi-user target:
    so it binds port 80 without running as root. `tailscaled` does **not**
    start at boot — it's deferred until the installer's Tailscale step needs
    it (see **Boot-time tuning** below).
-3. SSH comes up (the `/boot/firmware/ssh` marker plus an explicit
+4. SSH comes up (the `/boot/firmware/ssh` marker plus an explicit
    `ssh.service` wants-symlink). Only a single **ed25519** host key is
    generated: `customize.sh` rewrites Pi OS's shared
    `regenerate_ssh_host_keys` script to emit ed25519 only, dropping the
@@ -200,7 +224,13 @@ etc. without `sudo`.
                                                TAILSCALE_OPERATOR=$USERNAME)
 /usr/sbin/tailscaled, /usr/bin/tailscale      (apt-installed Tailscale)
 /etc/hostname, /etc/hosts                     (hostname)
-/etc/NetworkManager/system-connections/preconfigured.nmconnection  (WiFi)
+# baked-WiFi path (WIFI_SSID set): direct-join, NetworkManager masked
+/etc/wpa_supplicant/wpa_supplicant-wlan0.conf (WiFi creds; wpa_supplicant@wlan0 + dhclient@)
+# captive-portal path (WIFI_SSID blank): NetworkManager left enabled
+/home/pi/server/pantry-wifi-portal.py         (captive-portal daemon — AP + sign-in page)
+/etc/systemd/system/pantry-wifi-portal.service (oneshot, Before=pantry-server.service)
+/etc/systemd/system/pantry-server.service.d/wifi-portal.conf  (After=/Wants= the portal)
+/etc/NetworkManager/dnsmasq-shared.d/         (captive DNS dropped here at runtime)
 /etc/localtime, /etc/timezone, /etc/default/keyboard  (locale)
 /boot/firmware/cmdline.txt                    (+ cfg80211.ieee80211_regdom=<country>)
 /boot/firmware/kernel-pantry.img              (stripped ARMv6 custom kernel; stock kernel.img kept)
@@ -365,10 +395,17 @@ a load-bearing symbol didn't land as built-in.
 
 ## Troubleshooting
 
-- **WiFi doesn't come up:** check the baked NM profile with
-  `nmcli connection show preconfigured` and the regulatory domain with
-  `iw reg get` (should match `WIFI_COUNTRY`). The profile must be `0600` +
-  root-owned or NetworkManager ignores it.
+- **WiFi doesn't come up (baked path):** `systemctl status wpa_supplicant@wlan0`
+  + `journalctl -u dhclient@wlan0`, and check the regulatory domain with
+  `iw reg get` (should match `WIFI_COUNTRY`). The creds live in
+  `/etc/wpa_supplicant/wpa_supplicant-wlan0.conf` (`0600`, root). NetworkManager
+  is masked on this path.
+- **Captive portal doesn't appear (no-creds path):** `journalctl -u
+  pantry-wifi-portal` for the daemon log. The AP needs `dnsmasq-base` for
+  DHCP/DNS (the build installs it) and a real `iw reg get` domain to beacon. If
+  the device already has a saved WiFi profile, the portal's fast gate exits
+  without raising the AP — `nmcli connection show` to inspect; delete the saved
+  profile to force the portal back.
 - **pantry-server log:** `journalctl -u pantry-server` (or `-f` to tail).
 - **`docker run` returns "operation not permitted":** Docker Desktop on
   macOS needs the *Allow privileged containers* setting (Settings →

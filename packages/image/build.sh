@@ -18,8 +18,9 @@
 # The flashing step is up to the user:
 #   xzcat dist/<image>.img.xz | sudo dd of=/dev/diskN bs=4M status=progress
 #
-# Future captive-portal work replaces the .env.image step with an interactive
-# setup on first boot. For now WiFi must be baked in.
+# WiFi is optional: bake credentials into .env.image for the fast direct-join
+# path, or leave them blank to ship the first-boot captive portal (the device
+# raises an AP and the user enters their network in a browser).
 
 set -euo pipefail
 
@@ -29,6 +30,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 SERVER_DIR="$REPO_ROOT/packages/server"
 HARDWARE_DIR="$REPO_ROOT/hardware"   # status-LED overlay + daemon (optional)
+PORTAL_DIR="$SCRIPT_DIR/wifi-portal" # captive-portal daemon + unit (no-creds path)
 WORK_DIR="$SCRIPT_DIR/work"
 DIST_DIR="$SCRIPT_DIR/dist"
 ENV_FILE="$SCRIPT_DIR/.env.image"
@@ -96,14 +98,16 @@ if [ ! -f "$ENV_FILE" ]; then
   cat >&2 <<EOF
 error: $ENV_FILE not found.
 
-This file is gitignored on purpose — it holds your WiFi credentials. Seed
-it from the example and edit:
+This file is gitignored on purpose — it holds your machine's build secrets.
+Seed it from the example and edit:
 
     cp packages/image/.env.image.example packages/image/.env.image
     \$EDITOR packages/image/.env.image
 
-Required: WIFI_SSID, WIFI_PSK, WIFI_COUNTRY, and USER_PASSWORD (or
-SSH_AUTHORIZED_KEYS).
+Required: USER_PASSWORD (or SSH_AUTHORIZED_KEYS) — otherwise there's no way
+into the Pi. WiFi creds are OPTIONAL: set WIFI_SSID + WIFI_PSK to bake a
+network in (fast direct-join), or leave them blank to ship the first-boot
+captive portal. WIFI_COUNTRY defaults to US.
 EOF
   exit 2
 fi
@@ -111,13 +115,28 @@ fi
 # shellcheck disable=SC1090
 set -a; source "$ENV_FILE"; set +a
 
-: "${WIFI_SSID:?WIFI_SSID required in $ENV_FILE}"
-: "${WIFI_PSK:?WIFI_PSK required in $ENV_FILE}"
+# WiFi creds are optional: set them to bake a network in (fast wpa_supplicant
+# direct-join path), or leave them blank to ship the first-boot captive portal.
+: "${WIFI_SSID:=}"
+: "${WIFI_PSK:=}"
 : "${WIFI_COUNTRY:=US}"
 : "${HOSTNAME:=pantry}"
 : "${USERNAME:=pi}"
 : "${TIMEZONE:=Etc/UTC}"
 : "${KEYBOARD_LAYOUT:=us}"
+
+if [ -n "$WIFI_SSID" ]; then
+  log "WiFi: baking credentials for SSID '$WIFI_SSID' (fast direct-join path)"
+else
+  log "WiFi: no credentials set — image will ship the first-boot captive portal"
+fi
+
+# Fail fast on the one hard requirement (a way into the Pi) — customize.sh also
+# enforces this, but only minutes deep inside the QEMU customizer, after the
+# cross-compile + kernel + Pi OS download. Catch it here in <1s.
+if [ -z "${USER_PASSWORD:-}" ] && [ -z "${SSH_AUTHORIZED_KEYS:-}" ]; then
+  die "set USER_PASSWORD or SSH_AUTHORIZED_KEYS in $ENV_FILE — otherwise the Pi has no way in"
+fi
 
 # Dependencies --------------------------------------------------------------
 
@@ -311,6 +330,14 @@ if [ -d "$HARDWARE_DIR" ]; then
   HW_RUN_ARGS=( -v "$HARDWARE_DIR:/work/hardware:ro" -e HARDWARE_DIR=/work/hardware )
 fi
 
+# Captive-portal daemon + unit (packages/image/wifi-portal). Same array guard:
+# customize.sh installs it only on the no-creds path (and the dir always exists
+# in-tree, so this is effectively always mounted).
+PORTAL_RUN_ARGS=()
+if [ -d "$PORTAL_DIR" ]; then
+  PORTAL_RUN_ARGS=( -v "$PORTAL_DIR:/work/wifi-portal:ro" -e PORTAL_DIR=/work/wifi-portal )
+fi
+
 # Bind-mount paths into the container. /work/image.img must be the same
 # device that the host writes to, so the customized data lands back here.
 log "running customizer (this takes a few minutes under QEMU)"
@@ -321,6 +348,7 @@ docker run --rm --privileged \
   -v "$SERVER_DIR:/work/server:ro" \
   ${KERNEL_RUN_ARGS[@]+"${KERNEL_RUN_ARGS[@]}"} \
   ${HW_RUN_ARGS[@]+"${HW_RUN_ARGS[@]}"} \
+  ${PORTAL_RUN_ARGS[@]+"${PORTAL_RUN_ARGS[@]}"} \
   -e IMAGE_PATH=/work/image.img \
   -e BINARY_PATH=/work/pantry-server \
   -e TAILSCALE_DEB_PATH=/work/tailscale.deb \

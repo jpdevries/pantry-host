@@ -303,6 +303,32 @@ if [ -z "$WIFI_SSID" ] && [ -n "${PORTAL_DIR:-}" ] && [ -f "$PORTAL_DIR/pantry-w
   fi
 fi
 
+# wireless-regdb — the WiFi regulatory database (BOTH WiFi paths) -------------
+# /lib/firmware/regulatory.db (+ regulatory.db.p7s signature) is what cfg80211
+# loads to learn each country's legal 2.4/5 GHz channels + TX power. Without the
+# package the file is simply absent and the kernel logs, on every boot:
+#   platform regulatory.0: Direct firmware load for regulatory.db failed with error -2
+#   cfg80211: failed to load regulatory.db
+# (-2 = ENOENT — a MISSING file, not a signature-validation failure, which would
+# report a different error.) cfg80211 then falls back to the conservative
+# built-in world domain (00). It's benign on this image because
+# cfg80211.ieee80211_regdom=US is on the kernel cmdline and the radio beacons
+# regardless, but installing the package restores full regulatory enforcement
+# and silences the boot-time errors. UNCONDITIONAL — deliberately NOT gated on
+# the captive-portal ([ -z "$WIFI_SSID" ]) branch: both WiFi worlds (the baked
+# fast wpa_supplicant path and the captive AP) want a correct regdb. The custom
+# kernel keeps the stock rpi regdb signing cert, so the distro-shipped .p7s
+# validates. Runs in the same qemu+chroot window the tailscale/dnsmasq installs
+# used; verify-and-skip when Pi OS already ships it.
+if chroot "$MOUNT_ROOT" /bin/bash -c "dpkg -s wireless-regdb >/dev/null 2>&1"; then
+  log "wireless-regdb present (regulatory.db available)"
+else
+  log "installing wireless-regdb (WiFi regulatory database)"
+  chroot "$MOUNT_ROOT" /bin/bash -c \
+    "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends wireless-regdb" \
+    || warn "could NOT install wireless-regdb — cfg80211 will fall back to the built-in world (00) regulatory domain (cfg80211.ieee80211_regdom=US on the cmdline still applies). Install it manually or rebuild with network access."
+fi
+
 # User account (prebaked) ----------------------------------------------------
 # Bookworm Lite ships a UID-1000 `pi` user but parks it in a "needs first-boot
 # setup" state that triggers the interactive username/password dialog

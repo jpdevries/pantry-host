@@ -31,6 +31,7 @@ Must run as root (writes /etc/NetworkManager, drives nmcli). Python 3 stdlib
 only — no pip deps, mirroring pantry-status-led.py.
 """
 import html
+import json
 import os
 import signal
 import subprocess
@@ -304,37 +305,493 @@ def rescan_worker():
 
 
 # --- portal HTML ---------------------------------------------------------
+# Inline SVG glyphs (no network at portal time, so nothing can be fetched —
+# every icon is hand-inlined). Thin/light stroke to match the Font Awesome Light
+# house style. Defined as single-quoted Python strings so the double-quoted SVG
+# attributes pass through untouched.
+SVG_WIFI = (
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" '
+    'stroke-linecap="round" aria-hidden="true">'
+    '<path d="M2.6 8.4a15 15 0 0 1 18.8 0"/>'
+    '<path d="M5.7 12a11 11 0 0 1 12.6 0"/>'
+    '<path d="M8.8 15.5a6.4 6.4 0 0 1 6.4 0"/>'
+    '<circle cx="12" cy="18.9" r="1.35" fill="currentColor" stroke="none"/></svg>'
+)
+SVG_CHECK = (
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" '
+    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+    '<path d="M5 12.6l4.4 4.4L19 7.4"/></svg>'
+)
+
+
+def device_hostname():
+    """The device's configured hostname (customize.sh writes /etc/hostname;
+    default 'pantry'). Drives the post-handoff URL the user opens in their real
+    browser — `http://<hostname>.local/`."""
+    try:
+        with open("/etc/hostname") as f:
+            name = f.read().strip().split()[0]
+            if name:
+                return name
+    except (OSError, IndexError):
+        pass
+    return "pantry"
+
+
+def handoff_url():
+    return f"http://{device_hostname()}.local/"
+
+
+# Design tokens mirror packages/installer-ui (the in-app setup wizard this portal
+# hands off to) and packages/marketing: zinc-monochrome, near-black accent in
+# light / near-white in dark, Avenir-led system sans, Iowan serif for display.
+# All self-contained — no @import, no web fonts, no color-mix() (older captive
+# webviews choke on it; pre-resolved rgba is used for the focus glow instead).
 PAGE_CSS = """
-  :root { color-scheme: light dark; }
-  * { box-sizing: border-box; }
-  body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
-         margin: 0; padding: 2rem 1.25rem; line-height: 1.5;
-         background: #faf8f5; color: #1c1a17; }
-  @media (prefers-color-scheme: dark) { body { background: #16140f; color: #f3efe7; } }
-  .card { max-width: 28rem; margin: 0 auto; }
-  h1 { font-size: 1.5rem; margin: 0 0 .25rem; }
-  p.sub { margin: 0 0 1.5rem; opacity: .7; }
-  label { display: block; font-weight: 600; margin: 1rem 0 .35rem; font-size: .9rem; }
-  select, input { width: 100%; padding: .7rem .8rem; font-size: 1rem; border-radius: .5rem;
-                  border: 1px solid #00000022; background: #ffffff; color: inherit; }
-  @media (prefers-color-scheme: dark) { select, input { background: #221f18; border-color: #ffffff22; } }
-  button { width: 100%; margin-top: 1.5rem; padding: .8rem; font-size: 1rem; font-weight: 600;
-           border: 0; border-radius: .5rem; background: #c2410c; color: #fff; cursor: pointer; }
-  button.secondary { margin-top: .75rem; background: transparent; color: inherit;
-                     border: 1px solid #00000033; }
-  @media (prefers-color-scheme: dark) { button.secondary { border-color: #ffffff33; } }
-  .err { margin: 1rem 0 0; padding: .7rem .8rem; border-radius: .5rem;
-         background: #c2410c1a; color: #c2410c; font-size: .9rem; }
-  .hint { font-size: .8rem; opacity: .6; margin-top: .35rem; }
+  *,*::before,*::after{box-sizing:border-box}
+  [hidden]{display:none!important}
+  :root{
+    color-scheme:light dark;
+    --bg:#f4f4f5;--card:#fff;--border:#e4e4e7;--text:#09090b;--muted:#52525b;
+    --accent:#18181b;--accent-hover:#09090b;--subtle:#e4e4e7;--ring:#18181b;
+    --ring-glow:rgba(24,24,27,.16);--good:#15803d;
+    --radius:.7rem;--radius-lg:1.15rem;
+    --shadow:0 1px 2px rgba(9,9,11,.05),0 14px 34px -18px rgba(9,9,11,.28);
+    --font-sans:-apple-system,BlinkMacSystemFont,"avenir next",avenir,"segoe ui","helvetica neue",Cantarell,Ubuntu,roboto,noto,helvetica,arial,sans-serif;
+    --font-serif:"Iowan Old Style","Apple Garamond",Baskerville,"Times New Roman","Droid Serif",Times,"Source Serif Pro",serif;
+    --font-mono:Menlo,Consolas,Monaco,"Liberation Mono","Lucida Console",monospace;
+  }
+  @media (prefers-color-scheme:dark){:root{
+    --bg:#09090b;--card:#18181b;--border:#27272a;--text:#fafafa;--muted:#a1a1aa;
+    --accent:#fafafa;--accent-hover:#fff;--subtle:#27272a;--ring:#fafafa;
+    --ring-glow:rgba(250,250,250,.22);--good:#4ade80;
+    --shadow:0 1px 2px rgba(0,0,0,.5),0 20px 44px -20px rgba(0,0,0,.85);
+  }}
+  html,body{height:100%}
+  body{margin:0;font-family:var(--font-sans);color:var(--text);background:var(--bg);
+    background-image:radial-gradient(var(--border) 1px,transparent 1.4px);
+    background-size:24px 24px;background-position:center;line-height:1.5;
+    -webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;
+    padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+  .shell{min-height:100%;display:flex;flex-direction:column}
+  .topbar{display:flex;align-items:center;gap:.7rem;padding:1.05rem 1.25rem}
+  .brand{font-weight:700;letter-spacing:-.02em;font-size:.95rem}
+  .eyebrow{font-size:.7rem;text-transform:uppercase;letter-spacing:.14em;color:var(--muted);padding-top:.12rem}
+  .steps{margin-left:auto;display:flex;gap:.32rem}
+  .steps i{display:block;width:1.45rem;height:.26rem;border-radius:99px;background:var(--subtle);transition:background .4s}
+  body[data-step="1"] .steps i:nth-child(-n+1),
+  body[data-step="2"] .steps i:nth-child(-n+2),
+  body[data-step="3"] .steps i:nth-child(-n+3){background:var(--accent)}
+  .stage{flex:1;display:flex;align-items:center;justify-content:center;padding:.6rem 1.1rem 2.6rem}
+  .card{width:100%;max-width:30rem;background:var(--card);border:1px solid var(--border);
+    border-radius:var(--radius-lg);box-shadow:var(--shadow);padding:1.7rem 1.55rem 1.5rem}
+  .view{animation:rise .45s cubic-bezier(.2,.7,.2,1) both}
+  .view:focus,.title:focus{outline:none}
+  @keyframes rise{from{opacity:0;transform:translateY(9px)}to{opacity:1;transform:none}}
+  .title{font-family:var(--font-serif);font-weight:600;letter-spacing:-.01em;font-size:1.55rem;line-height:1.16;margin:.15rem 0 .4rem}
+  .sub{margin:0 0 1.2rem;color:var(--muted)}
+  .mono{font-family:var(--font-mono);font-size:.92em;word-break:break-word}
+  b{font-weight:600}
+
+  .signal{position:relative;width:108px;height:108px;margin:.1rem auto 1.15rem;display:grid;place-items:center}
+  .signal .ring{position:absolute;width:100%;height:100%;border-radius:50%;border:1.6px solid var(--accent);opacity:0}
+  .signal.is-live .ring{animation:ping 2.6s cubic-bezier(.2,.6,.3,1) infinite}
+  .signal.is-live .ring:nth-child(2){animation-delay:.85s}
+  .signal.is-live .ring:nth-child(3){animation-delay:1.7s}
+  @keyframes ping{0%{transform:scale(.26);opacity:.55}70%{opacity:0}100%{transform:scale(1);opacity:0}}
+  .signal .core{width:56px;height:56px;border-radius:50%;background:var(--accent);color:var(--card);
+    display:grid;place-items:center;box-shadow:0 8px 20px -8px rgba(9,9,11,.5)}
+  .signal .core svg{width:27px;height:27px}
+  .signal .core.ok{background:var(--good);color:#fff}
+  .signal.is-ready{animation:pop .5s cubic-bezier(.2,.8,.2,1.1) both}
+  @keyframes pop{from{transform:scale(.7);opacity:0}to{transform:scale(1);opacity:1}}
+  .signal.sm{width:auto;height:auto;margin:.1rem 0 1.1rem;place-items:start}
+  .signal.sm .core{width:50px;height:50px;border-radius:16px}
+  .signal.sm .core svg{width:25px;height:25px}
+
+  .field{margin-bottom:.95rem}
+  label{display:block;font-weight:600;font-size:.82rem;margin:0 0 .42rem}
+  select,input[type=text],input[type=password]{width:100%;padding:.74rem .85rem;font-size:1rem;font-family:inherit;
+    color:var(--text);background:var(--bg);border:1px solid var(--border);border-radius:var(--radius);
+    outline:none;transition:border-color .15s,box-shadow .15s}
+  input[type=text],input[type=password]{-webkit-appearance:none;appearance:none}
+  select:focus,input:focus{border-color:var(--ring);box-shadow:0 0 0 3px var(--ring-glow)}
+
+  .combo{position:relative}
+  .combo-control{display:flex;align-items:center;gap:.55rem;padding:.62rem .65rem .62rem .8rem;
+    background:var(--bg);border:1px solid var(--border);border-radius:var(--radius);cursor:text;
+    transition:border-color .15s,box-shadow .15s}
+  .combo-control:focus-within{border-color:var(--ring);box-shadow:0 0 0 3px var(--ring-glow)}
+  .combo-control .lead{flex:0 0 auto;color:var(--muted);display:grid;place-items:center}
+  .combo-control .lead svg{width:22px;height:22px}
+  .combo-control input{flex:1;min-width:0;border:0;background:transparent;padding:.12rem 0;font-size:1rem;color:var(--text)}
+  .combo-control input:focus{box-shadow:none}
+  .combo-clear{border:0;background:transparent;color:var(--muted);cursor:pointer;padding:.25rem;font-size:.95rem;line-height:1;display:none}
+  .combo.has-value .combo-clear{display:grid;place-items:center}
+  .combo-control .chev{flex:0 0 auto;color:var(--muted);display:grid;place-items:center;transition:transform .2s}
+  .combo[aria-expanded=true] .chev{transform:rotate(180deg)}
+  .combo-list{position:absolute;z-index:30;left:0;right:0;top:calc(100% + .35rem);background:var(--card);
+    border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow);
+    max-height:16.5rem;overflow:auto;padding:.3rem;margin:0;list-style:none;display:none}
+  .combo[aria-expanded=true] .combo-list{display:block;animation:rise .16s ease both}
+  .opt{display:flex;align-items:center;gap:.65rem;padding:.55rem .6rem;border-radius:calc(var(--radius) - .25rem);cursor:pointer}
+  .opt .wifi{flex:0 0 auto;color:var(--text)}
+  .opt .name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .opt .sig{font-size:.72rem;color:var(--muted);font-variant-numeric:tabular-nums;flex:0 0 auto}
+  .opt .lock{color:var(--muted);flex:0 0 auto;display:inline-flex}
+  .opt[aria-selected=true],.opt:hover{background:var(--subtle)}
+  .opt.special{color:var(--muted);font-weight:500;border-top:1px solid var(--border);margin-top:.25rem;border-radius:0}
+  .opt.special .plus{display:grid;place-items:center;width:22px;height:22px;border:1px dashed var(--border);border-radius:7px;flex:0 0 auto}
+  .combo-empty{padding:.6rem;color:var(--muted);font-size:.88rem}
+
+  .open-note{display:flex;align-items:center;gap:.55rem;font-size:.87rem;color:var(--muted);
+    background:var(--bg);border:1px dashed var(--border);border-radius:var(--radius);padding:.65rem .75rem;margin-bottom:.95rem}
+  .open-note .oi{display:inline-flex;color:var(--muted)}
+  .open-note .oi svg{width:20px;height:20px}
+
+  .pw{position:relative}
+  .pw input{padding-right:2.7rem}
+  .pw .toggle{position:absolute;right:.45rem;bottom:.45rem;border:0;background:transparent;color:var(--muted);
+    cursor:pointer;padding:.35rem;display:none;place-items:center;border-radius:.4rem}
+  html.js-on .pw .toggle{display:grid}
+  .pw .toggle:hover{color:var(--text)}
+  .pw .toggle svg{width:18px;height:18px}
+
+  .btn{width:100%;display:inline-flex;align-items:center;justify-content:center;gap:.4rem;font:inherit;
+    font-weight:600;font-size:1rem;padding:.84rem 1rem;border-radius:var(--radius);border:1px solid transparent;
+    cursor:pointer;text-decoration:none;transition:background .15s,color .15s,border-color .15s,opacity .15s}
+  .btn-row{margin-top:1.3rem}
+  .btn-primary{background:var(--accent);color:var(--card)}
+  .btn-primary:hover{background:var(--accent-hover)}
+  .btn-primary:disabled{opacity:.4;cursor:not-allowed}
+  .btn-ghost{background:transparent;color:var(--muted);border-color:var(--border);margin-top:.6rem}
+  .btn-ghost:hover{background:var(--subtle);color:var(--text)}
+  .btn .arw{transition:transform .2s}
+  .btn:hover .arw{transform:translateX(3px)}
+
+  .progress{height:.42rem;background:var(--subtle);border-radius:99px;overflow:hidden;margin:.3rem 0 1rem}
+  .progress>span{display:block;height:100%;width:8%;background:var(--accent);border-radius:99px;transition:width .35s ease}
+
+  .banner{display:flex;gap:.55rem;padding:.7rem .8rem;border-radius:var(--radius);font-size:.9rem;margin:0 0 1.1rem;align-items:flex-start}
+  .banner.err{background:#fef2f2;color:#b42318;border:1px solid #fecaca}
+  .banner.err span:first-child{font-weight:700}
+  @media (prefers-color-scheme:dark){.banner.err{background:#2a1414;color:#fca5a5;border-color:#7f1d1d}}
+  .note{font-size:.8rem;color:var(--muted);margin:.9rem 0 0}
+  .callout{background:var(--bg);border:1px solid var(--border);border-radius:var(--radius);padding:.75rem .85rem;margin-top:1.1rem;font-size:.83rem;color:var(--muted)}
+
+  .enhanced{display:none}
+  html.js-on .enhanced{display:block}
+  html.js-on .nojs{display:none}
+
+  @media (prefers-reduced-motion:reduce){
+    .view,.combo-list,.signal.is-ready{animation:none}
+    .signal.is-live .ring{animation-duration:4s}
+  }
 """
 
 
-def _page(title, body):
+# Progressive-enhancement layer. The server-rendered <form> works with JS off
+# (it POSTs and the daemon renders the connecting page). With JS on, this script
+# upgrades the page into a single-document, multi-step flow: a filterable
+# typeahead of scanned networks (real inline wifi/lock glyphs), a reveal-on-
+# demand hidden-network field, a client-side "joining…" loader (the AP — and so
+# this socket — drops the moment we switch the single radio, so the post-connect
+# UX *must* live client-side), and a "connected" confirmation that hands off to
+# the device's real browser URL. All vanilla, no deps.
+#
+# Authoring rule for this string: JS string literals are double-quoted and the
+# HTML/SVG fragments inside them use single-quoted attributes, so the Python
+# triple-single-quoted wrapper is never threatened.
+PAGE_JS = '''
+(function () {
+  var P = window.__PORTAL__ || { networks: [], apSsid: "PantryHost", handoff: "http://pantry.local/", host: "pantry.local" };
+  var d = document, body = d.body;
+  function el(id) { return d.getElementById(id); }
+  var progTimer = null, readyTimer = null;
+
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c];
+    });
+  }
+  function isOpen(sec) { return !sec || sec === "open" || sec === "--"; }
+
+  function wifiSVG(sig) {
+    function o(min) { return sig >= min ? "1" : ".22"; }
+    return "<svg class='wifi' width='22' height='22' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-linecap='round' aria-hidden='true'>"
+      + "<path d='M3.5 8.7a13 13 0 0 1 17 0' stroke-width='1.7' stroke-opacity='" + o(67) + "'/>"
+      + "<path d='M6.3 12a9 9 0 0 1 11.4 0' stroke-width='1.7' stroke-opacity='" + o(34) + "'/>"
+      + "<path d='M9 15.2a4.7 4.7 0 0 1 6 0' stroke-width='1.7' stroke-opacity='" + o(1) + "'/>"
+      + "<circle cx='12' cy='18.4' r='1.25' fill='currentColor' stroke='none'/></svg>";
+  }
+  var LOCK = "<svg class='lock' width='13' height='13' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><rect x='5' y='10.5' width='14' height='9.5' rx='2'/><path d='M7.8 10.5V7.6a4.2 4.2 0 0 1 8.4 0v2.9'/></svg>";
+  var CHEV = "<svg width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='M6 9l6 6 6-6'/></svg>";
+  var EYE = "<svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'><path d='M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12Z'/><circle cx='12' cy='12' r='2.6'/></svg>";
+  var EYEOFF = "<svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'><path d='M3 3l18 18'/><path d='M10.6 6.2A9.8 9.8 0 0 1 12 5.5c6.4 0 10 6.5 10 6.5a17 17 0 0 1-3.3 4M6.5 7.8A17 17 0 0 0 2 12s3.6 6.5 10 6.5a9.6 9.6 0 0 0 3.9-.8'/></svg>";
+
+  // ---- step views ----
+  var VIEWS = ["v-form", "v-connecting", "v-ready", "v-rescan"];
+  function show(id, step) {
+    for (var i = 0; i < VIEWS.length; i++) { var n = el(VIEWS[i]); if (n) n.hidden = (VIEWS[i] !== id); }
+    if (step) body.setAttribute("data-step", String(step));
+    try { window.scrollTo(0, 0); } catch (e) {}
+    var h = el(id) && el(id).querySelector(".title");
+    if (h) { try { h.focus({ preventScroll: true }); } catch (e) { try { h.focus(); } catch (_) {} } }
+  }
+  function fillSSID(s) {
+    var nodes = d.querySelectorAll("[data-ssid]");
+    for (var i = 0; i < nodes.length; i++) nodes[i].textContent = s;
+  }
+
+  // ---- typeahead combobox ----
+  function buildCombo() {
+    var mount = el("combo-mount");
+    if (!mount) return;
+    var manual = el("net-manual");        // server reads ssid = manual || selected; we drive this one
+    var pskField = el("psk-field");
+    var customField = el("custom-field");
+    var customInput = el("custom-ssid");
+    var openNote = el("open-note");
+    var connectBtn = el("connect-btn");
+    var nets = (P.networks || []).slice();
+
+    mount.innerHTML =
+      "<div class='combo' role='combobox' aria-haspopup='listbox' aria-expanded='false' aria-owns='combo-list'>"
+      + "<div class='combo-control'>"
+      +   "<span class='lead'>" + wifiSVG(100) + "</span>"
+      +   "<input type='text' id='combo-input' autocomplete='off' autocapitalize='off' autocorrect='off' spellcheck='false' placeholder='Search for your network' aria-label='Network' aria-autocomplete='list' aria-controls='combo-list'>"
+      +   "<button type='button' class='combo-clear' aria-label='Clear selection'>&#10005;</button>"
+      +   "<span class='chev' aria-hidden='true'>" + CHEV + "</span>"
+      + "</div>"
+      + "<ul class='combo-list' id='combo-list' role='listbox' tabindex='-1'></ul>"
+      + "</div>";
+
+    var combo = mount.querySelector(".combo");
+    var control = mount.querySelector(".combo-control");
+    var input = el("combo-input");
+    var listEl = el("combo-list");
+    var clearBtn = mount.querySelector(".combo-clear");
+
+    var sel = { ssid: null, security: null, custom: false };
+    var filtered = [];
+    var active = -1;
+
+    function setPasswordVisible(vis) {
+      pskField.hidden = !vis;
+      openNote.hidden = vis;
+    }
+    function updateValidity() {
+      var ok = sel.custom ? (customInput.value.trim().length > 0) : !!sel.ssid;
+      connectBtn.disabled = !ok;
+    }
+    function openList() { combo.setAttribute("aria-expanded", "true"); render(input.value); }
+    function closeList() { combo.setAttribute("aria-expanded", "false"); combo.removeAttribute("aria-activedescendant"); active = -1; }
+
+    function chooseNet(n) {
+      if (!n) return;
+      sel = { ssid: n.ssid, security: n.security, custom: false };
+      combo.classList.add("has-value");
+      input.value = n.ssid;
+      manual.value = n.ssid;
+      customField.hidden = true;
+      customInput.value = "";
+      setPasswordVisible(!isOpen(n.security));
+      closeList();
+      updateValidity();
+      try { input.blur(); } catch (e) {}
+    }
+    function chooseHidden(prefill) {        // the "Join a hidden network…" path (req #4)
+      sel = { ssid: null, security: null, custom: true };
+      combo.classList.remove("has-value");
+      input.value = "";
+      customField.hidden = false;           // free-text field is revealed ONLY here
+      customInput.value = prefill || "";
+      manual.value = customInput.value.trim();
+      setPasswordVisible(true);
+      closeList();
+      updateValidity();
+      try { customInput.focus(); } catch (e) {}
+    }
+    function clearSel() {
+      sel = { ssid: null, security: null, custom: false };
+      combo.classList.remove("has-value");
+      input.value = ""; manual.value = "";
+      customField.hidden = true; customInput.value = "";
+      setPasswordVisible(true);
+      updateValidity();
+      try { input.focus(); } catch (e) {}
+      render("");
+    }
+
+    function render(q) {
+      q = (q || "").trim().toLowerCase();
+      filtered = nets.filter(function (n) { return !q || n.ssid.toLowerCase().indexOf(q) >= 0; });
+      var rows = filtered.map(function (n, i) {
+        return "<li class='opt' role='option' id='opt-" + i + "' data-i='" + i + "' aria-selected='false'>"
+          + wifiSVG(n.signal)
+          + "<span class='name'>" + esc(n.ssid) + "</span>"
+          + "<span class='sig'>" + (n.signal | 0) + "%</span>"
+          + "<span class='lock'>" + (isOpen(n.security) ? "" : LOCK) + "</span></li>";
+      }).join("");
+      var typed = input.value.trim();
+      var label = typed ? "Use \\u201c" + esc(typed) + "\\u201d as a hidden network" : "Join a hidden network\\u2026";
+      var special = "<li class='opt special' role='option' id='opt-hidden' data-hidden='1' aria-selected='false'>"
+        + "<span class='plus'>+</span><span class='name'>" + label + "</span></li>";
+      var empty = (filtered.length === 0 && q) ? "<li class='combo-empty'>No networks match \\u201c" + esc(q) + "\\u201d.</li>" : "";
+      listEl.innerHTML = rows + empty + special;
+      active = -1;
+      bindRows();
+    }
+    function bindRows() {
+      var items = listEl.querySelectorAll(".opt");
+      for (var i = 0; i < items.length; i++) {
+        (function (it) {
+          it.addEventListener("mousedown", function (ev) {
+            ev.preventDefault();   // keep focus; commit the choice
+            if (it.getAttribute("data-hidden")) chooseHidden(input.value.trim());
+            else chooseNet(filtered[+it.getAttribute("data-i")]);
+          });
+        })(items[i]);
+      }
+    }
+    function items() { return listEl.querySelectorAll(".opt"); }
+    function move(dir) {
+      var its = items(); if (!its.length) return;
+      active = (active + dir + its.length) % its.length;
+      for (var i = 0; i < its.length; i++) its[i].setAttribute("aria-selected", i === active ? "true" : "false");
+      var act = its[active];
+      if (act) { act.scrollIntoView({ block: "nearest" }); combo.setAttribute("aria-activedescendant", act.id); }
+    }
+    function commit() {
+      var its = items();
+      if (active >= 0 && active < its.length) {
+        var it = its[active];
+        if (it.getAttribute("data-hidden")) chooseHidden(input.value.trim());
+        else chooseNet(filtered[+it.getAttribute("data-i")]);
+        return true;
+      }
+      if (filtered.length) { chooseNet(filtered[0]); return true; }
+      if (input.value.trim()) { chooseHidden(input.value.trim()); return true; }
+      return false;
+    }
+
+    control.addEventListener("click", function (e) { if (e.target !== clearBtn && !clearBtn.contains(e.target)) input.focus(); });
+    input.addEventListener("focus", openList);
+    input.addEventListener("input", function () {
+      sel = { ssid: null, security: null, custom: false };
+      combo.classList.remove("has-value");
+      combo.setAttribute("aria-expanded", "true");
+      manual.value = "";              // a free-typed value only counts once committed
+      render(input.value);
+      updateValidity();
+    });
+    input.addEventListener("keydown", function (e) {
+      if (e.key === "ArrowDown") { e.preventDefault(); if (combo.getAttribute("aria-expanded") !== "true") openList(); move(1); }
+      else if (e.key === "ArrowUp") { e.preventDefault(); move(-1); }
+      else if (e.key === "Enter") { if (combo.getAttribute("aria-expanded") === "true" && commit()) e.preventDefault(); }
+      else if (e.key === "Escape") { closeList(); }
+    });
+    clearBtn.addEventListener("mousedown", function (e) { e.preventDefault(); clearSel(); });
+    customInput.addEventListener("input", function () { manual.value = customInput.value.trim(); updateValidity(); });
+    d.addEventListener("click", function (e) { if (!combo.contains(e.target)) closeList(); });
+
+    updateValidity();
+  }
+
+  // ---- connect / loading flow ----
+  function startProgress() {
+    var bar = el("prog"); if (!bar) return;
+    var w = 8; bar.style.width = "8%";
+    clearInterval(progTimer);
+    progTimer = setInterval(function () {
+      w += (96 - w) * 0.06 + 0.6; if (w > 96) w = 96;
+      bar.style.width = w.toFixed(1) + "%";
+    }, 320);
+  }
+  function toReady() {
+    clearInterval(progTimer);
+    var bar = el("prog"); if (bar) bar.style.width = "100%";
+    setTimeout(function () { show("v-ready", 3); }, 380);
+  }
+  function doConnect(ssid, psk) {
+    fillSSID(ssid);
+    show("v-connecting", 2);
+    startProgress();
+    // The AP (hence this socket) drops a beat after the server accepts the POST,
+    // so the result is unobservable from here — fire and forget, then advance
+    // optimistically. A failed join re-raises the AP and the user retries via
+    // "Pick a different network" (a fresh GET / shows the server's error).
+    try {
+      fetch("/connect", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: "network=&ssid=" + encodeURIComponent(ssid) + "&psk=" + encodeURIComponent(psk || "")
+      }).catch(function () {});
+    } catch (e) {}
+    clearTimeout(readyTimer);
+    readyTimer = setTimeout(toReady, 11000);
+  }
+
+  function bindClick(id, fn) { var n = el(id); if (n) n.addEventListener("click", fn); }
+
+  function wire() {
+    buildCombo();
+
+    var form = el("net-form");
+    if (form) form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      var manual = el("net-manual"), psk = el("net-psk");
+      var ssid = (manual.value || "").trim();
+      if (!ssid) return;
+      doConnect(ssid, psk ? psk.value : "");
+    });
+
+    var rescan = el("rescan-form");
+    if (rescan) rescan.addEventListener("submit", function (e) {
+      e.preventDefault();
+      show("v-rescan", 1);
+      try { fetch("/rescan", { method: "POST" }).catch(function () {}); } catch (e2) {}
+    });
+
+    bindClick("conn-retry", function () { location.href = "/"; });
+    bindClick("ready-change", function () { location.href = "/"; });
+    bindClick("rescan-reload", function () { location.href = "/"; });
+
+    var pwToggle = el("pw-toggle");
+    if (pwToggle) {
+      pwToggle.innerHTML = EYE;
+      pwToggle.addEventListener("click", function () {
+        var i = el("net-psk");
+        var showing = i.type !== "password";
+        i.type = showing ? "password" : "text";
+        pwToggle.innerHTML = showing ? EYE : EYEOFF;
+        pwToggle.setAttribute("aria-label", showing ? "Show password" : "Hide password");
+        try { i.focus(); } catch (e) {}
+      });
+    }
+  }
+
+  if (d.readyState === "loading") d.addEventListener("DOMContentLoaded", wire);
+  else wire();
+})();
+'''
+
+
+def _page(title, body, head="", step=1):
     return (
         "<!doctype html><html lang=en><head><meta charset=utf-8>"
-        '<meta name=viewport content="width=device-width, initial-scale=1">'
-        f"<title>{html.escape(title)}</title><style>{PAGE_CSS}</style></head>"
-        f"<body><div class=card>{body}</div></body></html>"
+        '<meta name=viewport content="width=device-width, initial-scale=1, viewport-fit=cover">'
+        '<meta name=color-scheme content="light dark">'
+        f"<title>{html.escape(title)}</title>"
+        f"<style>{PAGE_CSS}</style>{head}</head>"
+        f'<body data-step="{step}"><div class=shell>'
+        '<header class=topbar>'
+        '<span class=brand>Pantry Host</span>'
+        '<span class=eyebrow>Setup</span>'
+        '<span class=steps aria-hidden=true><i></i><i></i><i></i></span>'
+        '</header>'
+        f'<main class=stage>{body}</main>'
+        '</div></body></html>'
     )
 
 
@@ -343,59 +800,141 @@ def render_portal(error=None):
         nets = list(state["networks"])
         failed = state["message"] if state["phase"] == "failed" else None
     msg = error or failed
+    ap = html.escape(ap_ssid or "PantryHost")
+    hu = html.escape(handoff_url(), quote=True)
+    host = html.escape(device_hostname() + ".local")
 
-    options = ['<option value="">— choose a network —</option>']
+    # No-JS native fallback options. The enhanced typeahead reads the same list
+    # from window.__PORTAL__ below and ignores these.
+    options = ['<option value="">Choose a network…</option>']
     for n in nets:
         lock_mark = "" if n["security"] in ("", "open", "--") else " 🔒"
         label = f"{n['ssid']} ({n['signal']}%){lock_mark}"
         options.append(
             f'<option value="{html.escape(n["ssid"], quote=True)}">{html.escape(label)}</option>'
         )
+    opts = "".join(options)
 
-    err_html = f'<p class="err">{html.escape(msg)}</p>' if msg else ""
-    body = (
-        "<h1>Connect Pantry Host to WiFi</h1>"
-        '<p class="sub">Pick your home network so your pantry can get online.</p>'
-        f"{err_html}"
-        '<form method="POST" action="/connect">'
-        '<label for="network">Network</label>'
-        f'<select id="network" name="network">{"".join(options)}</select>'
-        '<label for="ssid">…or type a network name</label>'
-        '<input id="ssid" name="ssid" autocomplete="off" autocapitalize="off" '
-        'autocorrect="off" spellcheck="false" placeholder="Hidden or not listed">'
-        '<p class="hint">Leave blank to use the network chosen above.</p>'
-        '<label for="psk">Password</label>'
-        '<input id="psk" name="psk" type="password" autocomplete="off" '
-        'placeholder="Leave blank for an open network">'
-        "<button type=submit>Connect</button>"
-        "</form>"
-        '<form method="POST" action="/rescan">'
-        '<button type=submit class="secondary">Rescan for networks</button>'
-        "</form>"
-    )
-    return _page("Pantry Host WiFi setup", body)
+    err_html = (
+        f'<div class="banner err"><span aria-hidden="true">!</span>'
+        f'<span>{html.escape(msg)}</span></div>'
+    ) if msg else ""
+
+    data = {
+        "networks": nets,
+        "apSsid": ap_ssid or "PantryHost",
+        "handoff": handoff_url(),
+        "host": device_hostname() + ".local",
+    }
+    # </ split so an SSID can never close this inline <script> early.
+    data_json = json.dumps(data).replace("</", "<\\/")
+
+    body = f'''<div class="card">
+  <section class="view" id="v-form">
+    <div class="signal sm"><span class="core">{SVG_WIFI}</span></div>
+    <h1 class="title" tabindex="-1">Connect to Wi-Fi</h1>
+    <p class="sub">Choose your home network so your pantry can get online.</p>
+    {err_html}
+    <form id="net-form" method="POST" action="/connect" novalidate>
+      <div class="field enhanced">
+        <label for="combo-input">Network</label>
+        <div id="combo-mount"></div>
+      </div>
+      <div class="field enhanced" id="custom-field" hidden>
+        <label for="custom-ssid">Network name</label>
+        <input type="text" id="custom-ssid" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Type the exact name">
+      </div>
+      <div class="nojs">
+        <div class="field">
+          <label for="net-select">Network</label>
+          <select id="net-select" name="network">{opts}</select>
+        </div>
+        <div class="field">
+          <label for="net-manual">…or a hidden network</label>
+          <input type="text" id="net-manual" name="ssid" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Network name (if not listed)">
+        </div>
+      </div>
+      <div class="open-note enhanced" id="open-note" hidden><span class="oi">{SVG_WIFI}</span><span>Open network — no password needed.</span></div>
+      <div class="field pw" id="psk-field">
+        <label for="net-psk">Password</label>
+        <input type="password" id="net-psk" name="psk" autocomplete="off" placeholder="Network password">
+        <button type="button" class="toggle" id="pw-toggle" aria-label="Show password" tabindex="-1"></button>
+      </div>
+      <button type="submit" class="btn btn-primary btn-row" id="connect-btn">Connect</button>
+    </form>
+    <form id="rescan-form" method="POST" action="/rescan"><button type="submit" class="btn btn-ghost">Rescan for networks</button></form>
+  </section>
+
+  <section class="view" id="v-connecting" hidden>
+    <div class="signal is-live"><span class="ring"></span><span class="ring"></span><span class="ring"></span><span class="core">{SVG_WIFI}</span></div>
+    <h1 class="title" tabindex="-1">Joining <span class="mono" data-ssid>your network</span>…</h1>
+    <p class="sub">Your pantry is hopping onto <span class="mono" data-ssid>your network</span>. The <b class="mono">{ap}</b> network disappears for a few seconds — that’s expected.</p>
+    <div class="progress"><span id="prog"></span></div>
+    <p class="note">Hang tight — this usually takes well under a minute.</p>
+    <button type="button" class="btn btn-ghost" id="conn-retry">Pick a different network</button>
+  </section>
+
+  <section class="view" id="v-ready" hidden>
+    <div class="signal is-ready"><span class="core ok">{SVG_CHECK}</span></div>
+    <h1 class="title" tabindex="-1">You’re connected</h1>
+    <p class="sub">Your pantry is online via <span class="mono" data-ssid>your network</span>. Finish setting it up in your browser.</p>
+    <a class="btn btn-primary btn-row" id="handoff" href="{hu}" target="_blank" rel="noopener">Open Pantry Host&nbsp;<span class="arw" aria-hidden="true">→</span></a>
+    <p class="note">Make sure your phone is back on <span class="mono" data-ssid>your network</span>, then open <b class="mono">{host}</b>.</p>
+    <button type="button" class="btn btn-ghost" id="ready-change">Use a different network</button>
+    <div class="callout">Don’t see your pantry yet? Rejoin <b class="mono">{ap}</b> and reload to try again.</div>
+  </section>
+
+  <section class="view" id="v-rescan" hidden>
+    <div class="signal is-live"><span class="ring"></span><span class="ring"></span><span class="ring"></span><span class="core">{SVG_WIFI}</span></div>
+    <h1 class="title" tabindex="-1">Looking for networks…</h1>
+    <p class="sub">The <b class="mono">{ap}</b> network blinks off while your pantry scans. Rejoin it, then reload to see the refreshed list.</p>
+    <button type="button" class="btn btn-primary" id="rescan-reload">Reload</button>
+  </section>
+</div>
+<script>window.__PORTAL__={data_json};</script>
+<script>{PAGE_JS}</script>'''
+
+    head = '<script>document.documentElement.className="js-on"</script>'
+    return _page("Pantry Host · Wi-Fi setup", body, head=head, step=1)
 
 
 def render_connecting(ssid):
+    """No-JS fallback after a form POST. JS clients never see this (they run the
+    client-side flow); plain browsers land here, so it carries the handoff URL
+    and retry guidance itself."""
+    ap = html.escape(ap_ssid or "PantryHost")
+    hu = html.escape(handoff_url(), quote=True)
+    host = html.escape(device_hostname() + ".local")
+    s = html.escape(ssid)
     body = (
-        f"<h1>Connecting to {html.escape(ssid)}…</h1>"
-        '<p class="sub">The <strong>PantryHost-…</strong> network will disappear now. '
-        "Rejoin your home WiFi, then open "
-        '<strong>http://pantry.local</strong> in a browser.</p>'
-        "<p>If it doesn't connect, rejoin <strong>PantryHost-…</strong> and "
-        "this page will let you try again.</p>"
+        '<div class="card"><section class="view">'
+        '<div class="signal is-live"><span class="ring"></span><span class="ring"></span>'
+        f'<span class="ring"></span><span class="core">{SVG_WIFI}</span></div>'
+        f'<h1 class="title">Joining <span class="mono">{s}</span>…</h1>'
+        f'<p class="sub">Your pantry is hopping onto <span class="mono">{s}</span>. '
+        f'The <b class="mono">{ap}</b> network disappears for a few seconds — that’s expected.</p>'
+        f'<a class="btn btn-primary btn-row" href="{hu}" target="_blank" rel="noopener">Open Pantry Host →</a>'
+        f'<p class="note">Once you’re back on <span class="mono">{s}</span>, open '
+        f'<b class="mono">{host}</b> to finish setup.</p>'
+        f'<div class="callout">Not connecting? Rejoin <b class="mono">{ap}</b> and reload to try again.</div>'
+        '</section></div>'
     )
-    return _page("Connecting…", body)
+    return _page("Connecting…", body, step=2)
 
 
 def render_rescanning():
+    ap = html.escape(ap_ssid or "PantryHost")
     body = (
-        "<h1>Rescanning…</h1>"
-        '<p class="sub">The <strong>PantryHost-…</strong> network will blink off '
-        "for a few seconds. Rejoin it and reload this page to see the refreshed "
-        "list.</p>"
+        '<div class="card"><section class="view">'
+        '<div class="signal is-live"><span class="ring"></span><span class="ring"></span>'
+        f'<span class="ring"></span><span class="core">{SVG_WIFI}</span></div>'
+        '<h1 class="title">Looking for networks…</h1>'
+        f'<p class="sub">The <b class="mono">{ap}</b> network blinks off for a few seconds while '
+        'your pantry scans. Rejoin it and reload this page to see the refreshed list.</p>'
+        '<a class="btn btn-primary" href="/">Reload</a>'
+        '</section></div>'
     )
-    return _page("Rescanning…", body)
+    return _page("Rescanning…", body, step=1)
 
 
 # --- HTTP handler --------------------------------------------------------

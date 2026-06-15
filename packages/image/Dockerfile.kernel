@@ -22,7 +22,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     git \
     ccache \
     ca-certificates \
+    wireless-regdb \
  && rm -rf /var/lib/apt/lists/*
+
+# wireless-regdb provides /lib/firmware/regulatory.db{,.p7s}-{debian,upstream}.
+# build-kernel.sh stages the debian variant into the CONFIG_EXTRA_FIRMWARE_DIR
+# so the regulatory database gets baked into the kernel image (loadable by the
+# built-in cfg80211 before the rootfs is mounted). See kernel/pantry-armv6.config.
 
 COPY kernel/build-kernel.sh /usr/local/bin/build-kernel.sh
 COPY kernel/pantry-armv6.config /usr/local/share/pantry-armv6.config

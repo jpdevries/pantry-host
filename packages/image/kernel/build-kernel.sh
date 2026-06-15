@@ -79,6 +79,33 @@ for sym in CONFIG_BRCMFMAC CONFIG_BRCMFMAC_SDIO CONFIG_CFG80211 CONFIG_RFKILL \
   fi
 done
 
+# EXTRA_FIRMWARE is a string symbol (not =y), so check it landed non-empty:
+# without it the regulatory.db won't be embedded and the early-boot regdb load
+# fails -2 (see pantry-armv6.config). Catches a fragment typo / dropped merge.
+if ! grep -q '^CONFIG_EXTRA_FIRMWARE="[^"]' .config; then
+  echo "[build-kernel] warning: CONFIG_EXTRA_FIRMWARE is empty/unset — regulatory.db will NOT be embedded; the regdb '-2' error will persist on-device." >&2
+fi
+
+# --- Stage the embedded regulatory database --------------------------------
+# CONFIG_EXTRA_FIRMWARE (set in the fragment) bakes regulatory.db + its PKCS#7
+# signature into the kernel image so the built-in cfg80211 can load the regdb at
+# ~0.8s — before the rootfs (/lib/firmware/regulatory.db) is mounted (~5s); a
+# rootfs file can't satisfy that early synchronous request. Copy wireless-regdb's
+# *debian* variant (installed in the builder via Dockerfile.kernel) under the
+# exact names cfg80211 requests, into the absolute CONFIG_EXTRA_FIRMWARE_DIR the
+# fragment points at. The .p7s is verified at RUNTIME against net/wireless/certs/
+# (debian.hex is present there; REQUIRE_SIGNED_REGDB stays =y). The source files
+# are real files (not the alternatives symlink), so the copy is deterministic
+# regardless of update-alternatives state in the container.
+REGDB_LIB=/lib/firmware
+REGDB_STAGE=/usr/local/share/pantry-fw   # must match CONFIG_EXTRA_FIRMWARE_DIR
+[ -f "$REGDB_LIB/regulatory.db-debian" ]     || die "wireless-regdb not in builder ($REGDB_LIB/regulatory.db-debian missing) — rebuild the kernel-builder image (Dockerfile.kernel installs it)"
+[ -f "$REGDB_LIB/regulatory.db.p7s-debian" ] || die "$REGDB_LIB/regulatory.db.p7s-debian missing"
+install -d "$REGDB_STAGE"
+install -m 0644 "$REGDB_LIB/regulatory.db-debian"     "$REGDB_STAGE/regulatory.db"
+install -m 0644 "$REGDB_LIB/regulatory.db.p7s-debian" "$REGDB_STAGE/regulatory.db.p7s"
+log "staged embedded regdb into $REGDB_STAGE (wireless-regdb $(dpkg-query -W -f='${Version}' wireless-regdb 2>/dev/null || echo '?'), debian variant)"
+
 # --- Build -----------------------------------------------------------------
 log "building zImage + dtbs + modules (-j$JOBS)"
 make -j"$JOBS" zImage dtbs modules

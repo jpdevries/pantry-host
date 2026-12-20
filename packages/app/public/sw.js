@@ -32,6 +32,7 @@
  * | /api/wikibooks          | ASSETS_CACHE    | Cache-first (static dataset)      |
  * | HTML navigation         | BUILD_CACHE     | Network-first + timeout           |
  * | /api/settings-read      | BUILD_CACHE     | Network-first, cache if offline   |
+ * | /eureka/version.json    | BUILD_CACHE     | Network-first, cache if offline   |
  * | Other same-origin       | BUILD_CACHE     | Stale-while-revalidate (.ok only) |
  * | recipes.cooklang.org    | COOKLANG_CACHE  | Cache-first 24h TTL + revalidate  |
  * | recipe-api.com          | COOKLANG_CACHE  | Cache-first 24h TTL + revalidate  |
@@ -410,7 +411,11 @@ self.addEventListener('fetch', (event) => {
   // Settings switch features on and off (media source, Pixabay, import
   // tabs). Under the stale-while-revalidate handler below, a change saved
   // on /settings only showed up one page load later.
-  if (url.pathname === '/api/settings-read') {
+  //
+  // The same for /eureka/version.json, which tells the media source picker
+  // which folder the current Eureka files are in: a stale answer would load
+  // the previous version's files for one more visit.
+  if (url.pathname === '/api/settings-read' || url.pathname === '/eureka/version.json') {
     event.respondWith(
       caches.open(BUILD_CACHE).then((cache) =>
         fetchWithTimeout(request)

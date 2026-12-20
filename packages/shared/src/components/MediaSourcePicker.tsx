@@ -10,8 +10,8 @@
  * Eureka's code is not bundled. The host serves the prebuilt
  * <eureka-browser> element, stylesheet and icon sprite as static files
  * under `assetsBase` (packages/app/scripts/copy-eureka-assets.mjs puts them
- * in public/eureka/), and this component loads them the first time it
- * opens. That keeps Eureka out of Rex's bundler and out of the legacy
+ * in public/eureka/{version}/ and names the version in version.json), and
+ * this component loads them the first time it opens. That keeps Eureka out of Rex's bundler and out of the legacy
  * (Chromium 75) build, and lets the element find its worker next to itself.
  *
  * The picker only chooses: uploads, rename, delete, move and crop are
@@ -220,18 +220,45 @@ function toPicked(entry: FileEntry, api: string): PickedMedia | null {
 
 const isSpace = (event: KeyboardEvent) => event.code === 'Space' || event.key === ' ';
 
-let starting: Promise<void> | null = null;
+let starting: Promise<string> | null = null;
 
-/** Load the stylesheet and the element once per page. */
-function loadEureka(assetsBase: string): Promise<void> {
-  if (customElements.get(TAG)) return Promise.resolve();
+/** Where the current version's files are. The copy script puts them in a
+ *  folder named for the Eureka version and names that folder in
+ *  version.json, which is asked for fresh every time (`no-cache`, and the
+ *  service worker goes to the network for it first). Every other address
+ *  then has the version in it, so a copy the browser kept from before an
+ *  upgrade is never the one that loads. Without version.json (files copied
+ *  by hand, or by an older script) they are taken to sit in `assetsBase`. */
+function versionedBase(assetsBase: string): Promise<string> {
+  return fetch(`${assetsBase}version.json`, { cache: 'no-cache' })
+    .then((res) => (res.ok ? res.json() : null))
+    .then((found) => {
+      const version = found && found.version;
+      return typeof version === 'string' && /^[0-9A-Za-z][0-9A-Za-z.+-]*$/.test(version)
+        ? `${assetsBase}${version}/`
+        : assetsBase;
+    })
+    .catch(() => assetsBase);
+}
+
+/** Load the stylesheet and the element once per page. Resolves with the
+ *  base address the element's own files (sprite, catalogs) are under. */
+function loadEureka(assetsBase: string): Promise<string> {
   if (starting) return starting;
-  starting = new Promise<void>((resolve, reject) => {
+  starting = versionedBase(assetsBase).then((root) => {
+    if (customElements.get(TAG)) return root;
+    return startEureka(root);
+  });
+  return starting;
+}
+
+function startEureka(root: string): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
     const fail = (message: string) => {
       starting = null;
       reject(new Error(message));
     };
-    const cssHref = `${assetsBase}css/eureka.css`;
+    const cssHref = `${root}css/eureka.css`;
     if (!document.querySelector(`link[data-eureka-css]`)) {
       const link = document.createElement('link');
       link.rel = 'stylesheet';
@@ -241,7 +268,7 @@ function loadEureka(assetsBase: string): Promise<void> {
     }
     const script = document.createElement('script');
     script.type = 'module';
-    script.src = `${assetsBase}js/eureka-browser.js`;
+    script.src = `${root}js/eureka-browser.js`;
     script.setAttribute('data-eureka-js', '');
     script.onerror = () => {
       script.remove();
@@ -255,11 +282,10 @@ function loadEureka(assetsBase: string): Promise<void> {
     }, START_TIMEOUT_MS);
     customElements.whenDefined(TAG).then(() => {
       window.clearTimeout(timer);
-      resolve();
+      resolve(root);
     });
     document.head.appendChild(script);
   });
-  return starting;
 }
 
 type Phase = 'idle' | 'loading' | 'ready' | 'error';
@@ -285,6 +311,10 @@ export default function MediaSourcePicker({
   const base = withSlash(assetsBase);
   const api = withSlash(apiUrl);
   const [phase, setPhase] = useState<Phase>('idle');
+  // Where the loaded version's files are; known once loadEureka has asked.
+  // The element reads its `assets` when it starts, so it is not rendered
+  // before this is set.
+  const [assetsRoot, setAssetsRoot] = useState('');
   const [message, setMessage] = useState('');
   // What a host action says. Heard, not shown; `turn` makes a repeat of the
   // same words a change, so it is announced again.
@@ -344,8 +374,9 @@ export default function MediaSourcePicker({
     setPhase('loading');
     setMessage('Loading the media browser…');
     loadEureka(base).then(
-      () => {
+      (root) => {
         if (cancelled) return;
+        setAssetsRoot(root);
         setPhase('ready');
         setMessage('');
       },
@@ -532,12 +563,13 @@ export default function MediaSourcePicker({
           data-compact-list={compactList ? '' : undefined}
         >
           {phase !== 'error' &&
+            assetsRoot &&
             createElement(
               TAG,
               {
               ref: hostRef,
               api,
-              assets: base,
+              assets: assetsRoot,
               'storage-prefix': storagePrefix,
               ...(mode ? { mode } : {}),
               ...(path ? { path } : {}),

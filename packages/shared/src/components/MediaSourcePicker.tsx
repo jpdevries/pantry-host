@@ -120,7 +120,9 @@ const START_TIMEOUT_MS = 15000;
 const HOST_CSS = `
 /* Tailwind's reset makes every svg a block. Eureka's icons sit in a line of
  * text (a column heading and its sort arrows, a button's label), so as
- * blocks they dropped onto a line of their own. */
+ * blocks they dropped onto a line of their own. Eureka 3.0.0-alpha.27 says
+ * the same in its base layer, but Tailwind's reset is in a later layer and
+ * still wins, so this stays until the layers are reordered. */
 .pantry-eureka svg.icon { display: inline-block; }
 /* Eureka's root lays itself out (3.0.0-alpha.25): given a bounded height, as
  * the dialog gives it here, the wide frame scrolls the file listing inside
@@ -129,12 +131,6 @@ const HOST_CSS = `
  * scrolls instead of squeezing the list to a sliver. */
 @container eureka (min-width: 40em) {
   .pantry-eureka > eureka-browser { min-block-size: 24rem; }
-  /* Masonry is CSS columns on the listing body, and the wide frame gives that
-   * body a fixed height to scroll in: columns then fill that height and carry
-   * on sideways, off the edge (3.0.0-alpha.25). Let the body take its own
-   * height and scroll the table around it. */
-  .pantry-eureka .eureka[data-view="masonry"] .eureka__table { overflow-y: auto; scrollbar-gutter: stable; }
-  .pantry-eureka .eureka[data-view="masonry"] .eureka__table > tbody:not(.empty) { flex: 0 0 auto; overflow: visible; }
   /* compactList: the list layout without its picture column (the narrow
    * frame's list has none already) and with a smaller choose control, which
    * is what set the row's height once the picture was gone. Eureka places
@@ -167,11 +163,7 @@ const HOST_CSS = `
     grid-template-areas: "radio name dimensions file-size edited-on" "actions actions actions actions actions";
   }
 }
-/* Narrow frame: Eureka's table is a real table here, as wide as its content,
- * and masonry's columns made that twice the widest card. As a block it takes
- * the frame's width and the columns share it (3.0.0-alpha.25). */
 @container eureka (max-width: 39.99em) {
-  .pantry-eureka .eureka[data-view="masonry"] .eureka__table { display: block; inline-size: 100%; }
   /* The narrow list shows no picture, but the choose control kept the
    * picture's line to itself, above a centred name: two lines a row, the
    * first nearly empty. Put the control and the name on one line. The

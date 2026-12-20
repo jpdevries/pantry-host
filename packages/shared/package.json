@@ -107,7 +107,7 @@
     "qrcode": "^1.5.4"
   },
   "devDependencies": {
-    "@markuptips/eureka-core": "3.0.0-alpha.26",
+    "@markuptips/eureka-core": "3.0.0-alpha.27",
     "@types/qrcode": "^1.5.6"
   },
   "peerDependencies": {

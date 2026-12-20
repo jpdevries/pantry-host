@@ -26,8 +26,8 @@
     "sharp": "^0.34.5"
   },
   "devDependencies": {
-    "@markuptips/eureka": "3.0.0-alpha.26",
-    "@markuptips/eureka-server": "3.0.0-alpha.26",
+    "@markuptips/eureka": "3.0.0-alpha.27",
+    "@markuptips/eureka-server": "3.0.0-alpha.27",
     "@types/formidable": "^3.4.5",
     "@types/node": "^22.0.0",
     "@types/react": "^19.0.0",

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { Flashlight } from '@phosphor-icons/react';
+import type { DecodeHintType } from '@zxing/library';
 import { lookupBarcode, type BarcodeResult } from '@/lib/barcode-lookup';
 
 export interface ScannedProduct extends BarcodeResult {

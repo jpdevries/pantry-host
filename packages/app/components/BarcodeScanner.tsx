@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Flashlight } from '@phosphor-icons/react';
+import type { DecodeHintType } from '@zxing/library';
 
 import type { ProductMeta } from '@pantry-host/shared/product-meta';
 

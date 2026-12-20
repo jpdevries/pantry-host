@@ -172,11 +172,25 @@ const HOST_CSS = `
  * the frame's width and the columns share it (3.0.0-alpha.25). */
 @container eureka (max-width: 39.99em) {
   .pantry-eureka .eureka[data-view="masonry"] .eureka__table { display: block; inline-size: 100%; }
+  /* The narrow list shows no picture, but the choose control kept the
+   * picture's line to itself, above a centred name: two lines a row, the
+   * first nearly empty. Put the control and the name on one line. The
+   * control keeps Eureka's 44px touch height. */
+  .pantry-eureka .eureka[data-view="list"]:is([data-choose="single"], [data-choose="multiple"]) .eureka__table > tbody > tr { grid-template-columns: 2.25rem minmax(0, 1fr); align-items: center; }
+  .pantry-eureka .eureka[data-view="list"][data-choose="single"] .eureka__table > tbody > tr { grid-template-areas: "radio name" "actions actions"; }
+  .pantry-eureka .eureka[data-view="list"][data-choose="multiple"] .eureka__table > tbody > tr { grid-template-areas: "choose name" "actions actions"; }
+  .pantry-eureka .eureka[data-view="list"] .eureka__table :is(td.eureka__choose, td.eureka__select) { display: flex; align-items: center; justify-content: center; padding: 0; }
+  .pantry-eureka .eureka[data-view="list"]:is([data-choose="single"], [data-choose="multiple"]) .eureka__table .eureka__td-filename { text-align: start; }
 }
 @media (forced-colors: none) {
   .pantry-eureka {
     --active: var(--color-accent);
-    --active-darker: var(--color-accent-hover);
+    /* Eureka writes white text on this colour (a hovered button, the primary
+     * button) and has no token for that text. The dark palettes' accent is
+     * pale, so mapped as it is the label was white on near-white. Mixed 40%
+     * with black, white reads at 5.7:1 or better whatever the accent is
+     * (the worst case is a white accent, which gives #666). */
+    --active-darker: color-mix(in srgb, var(--color-accent-hover) 40%, black);
     --bg-color: var(--color-bg-body);
     --color: var(--color-text-primary);
     --light-bg: var(--color-bg-card);

@@ -10,7 +10,7 @@
     "typecheck": "rex typecheck",
     "lint": "rex lint",
     "dev:graphql": "tsx graphql-server.ts",
-    "postinstall": "mkdir -p node_modules && cd node_modules && ln -sf ../../../node_modules/react react 2>/dev/null; ln -sf ../../../node_modules/react-dom react-dom 2>/dev/null; true"
+    "postinstall": "mkdir -p node_modules && cd node_modules && ln -sf ../../../node_modules/react react 2>/dev/null; ln -sf ../../../node_modules/react-dom react-dom 2>/dev/null; cd .. && node scripts/copy-eureka-assets.mjs; true"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.38.0",
@@ -26,6 +26,8 @@
     "sharp": "^0.34.5"
   },
   "devDependencies": {
+    "@markuptips/eureka": "3.0.0-alpha.27",
+    "@markuptips/eureka-server": "3.0.0-alpha.27",
     "@types/formidable": "^3.4.5",
     "@types/node": "^22.0.0",
     "@types/react": "^19.0.0",

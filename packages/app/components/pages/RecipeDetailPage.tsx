@@ -696,7 +696,7 @@ export default function RecipeDetailPage({ recipeId, initialRecipe }: Props) {
           </div>
         </div>
 
-        <article ref={articleRef} className="px-4 py-8 md:px-8 max-w-4xl mx-auto" aria-label={recipe.title}>
+        <article ref={articleRef} className="px-4 py-8 md:px-8 max-w-5xl mx-auto" aria-label={recipe.title}>
           <button
             type="button"
             onClick={exitZen}

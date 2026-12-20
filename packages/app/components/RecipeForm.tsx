@@ -6,12 +6,16 @@ import { UNIT_GROUPS, COMMON_INGREDIENTS } from '@pantry-host/shared/constants';
 const COUNT_UNITS: readonly string[] = UNIT_GROUPS.find((g) => g.label === 'Count')?.units ?? [];
 import IngredientEditor, { resolveIngredients, type IngredientRow } from '@pantry-host/shared/components/IngredientEditor';
 import IngredientTypeahead from '@pantry-host/shared/components/IngredientTypeahead';
+import MediaSourcePicker, { type PickedMedia } from '@pantry-host/shared/components/MediaSourcePicker';
 import { pickDaily } from '@pantry-host/shared/pickDaily';
 import { extractCooklang, hasCooklangSyntax, updateCooklangIngredient, parseCooklangMetadata } from '@pantry-host/shared/cooklang-parser';
 import { gql } from '@/lib/gql';
 import { apiUrl } from '@/lib/apiUrl';
 import { downscaleIfLarge } from '@/lib/downscaleImage';
 import { enqueue } from '@/lib/offlineQueue';
+
+/** What /upload accepts; a media source lists every kind of file. */
+const MEDIA_PHOTO_EXTENSIONS = /\.(jpe?g|png|webp|gif)$/i;
 
 interface RecipeIngredient {
   ingredientName: string;
@@ -212,6 +216,19 @@ export default function RecipeForm({ initial, existingRecipes = [], cookwareItem
 
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [photoError, setPhotoError] = useState<string | null>(null);
+  // Opt-in "Choose from media source": the address of the owner's Eureka
+  // server, from /settings. Empty (the default) keeps the button out.
+  const [mediaSourceUrl, setMediaSourceUrl] = useState('');
+  const [mediaPickerOpen, setMediaPickerOpen] = useState(false);
+  useEffect(() => {
+    fetch('/api/settings-read')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j: { values?: Record<string, string | null> } | null) => {
+        const raw = j?.values?.EUREKA_API_URL?.trim();
+        if (raw && /^https?:\/\//i.test(raw)) setMediaSourceUrl(raw);
+      })
+      .catch(() => {});
+  }, []);
   const ingredientListRef = useRef<HTMLUListElement>(null);
   const [focusNewRecipeSelect, setFocusNewRecipeSelect] = useState(false);
 
@@ -290,6 +307,10 @@ export default function RecipeForm({ initial, existingRecipes = [], cookwareItem
   async function handlePhotoUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
+    await uploadPhotoFile(file);
+  }
+
+  async function uploadPhotoFile(file: File) {
     setUploadingPhoto(true);
     setPhotoError(null);
     try {
@@ -315,6 +336,33 @@ export default function RecipeForm({ initial, existingRecipes = [], cookwareItem
     } finally {
       setUploadingPhoto(false);
     }
+  }
+
+  // A photo chosen from the media source is copied into /uploads like a
+  // device upload, so it gets the responsive variants and offline caching
+  // and does not depend on the media source staying reachable.
+  async function handleMediaChosen(picked: PickedMedia) {
+    setMediaPickerOpen(false);
+    setPhotoError(null);
+    if (!MEDIA_PHOTO_EXTENSIONS.test(picked.filename)) {
+      setPhotoError(`${picked.filename} is not a photo this kitchen can use. Choose a JPEG, PNG, WebP or GIF.`);
+      return;
+    }
+    setUploadingPhoto(true);
+    let file: File;
+    try {
+      const res = await fetch(picked.url);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const blob = await res.blob();
+      file = new File([blob], picked.filename, { type: blob.type || 'application/octet-stream' });
+    } catch (err) {
+      setUploadingPhoto(false);
+      setPhotoError(
+        `Couldn't copy ${picked.filename} from the media source (${(err as Error).message}). Check that it is reachable and allows requests from this site.`,
+      );
+      return;
+    }
+    await uploadPhotoFile(file);
   }
 
   // ---- Step Photos ----
@@ -854,7 +902,7 @@ export default function RecipeForm({ initial, existingRecipes = [], cookwareItem
               className="field-input w-full"
             />
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <span className="text-sm text-[var(--color-text-secondary)]">or</span>
             <input
               ref={photoInputRef}
@@ -873,7 +921,27 @@ export default function RecipeForm({ initial, existingRecipes = [], cookwareItem
             >
               {uploadingPhoto ? 'Uploading…' : 'Upload from device'}
             </button>
+            {mediaSourceUrl && (
+              <button
+                type="button"
+                onClick={() => { if (!uploadingPhoto) setMediaPickerOpen(true); }}
+                aria-busy={uploadingPhoto || undefined}
+                aria-haspopup="dialog"
+                className="btn-secondary text-sm"
+              >
+                Choose from media source
+              </button>
+            )}
           </div>
+          {mediaSourceUrl && (
+            <MediaSourcePicker
+              open={mediaPickerOpen}
+              onClose={() => setMediaPickerOpen(false)}
+              apiUrl={mediaSourceUrl}
+              title="Choose a recipe photo"
+              onChoose={handleMediaChosen}
+            />
+          )}
           {photoError && (
             <p role="alert" className="text-sm text-red-600 dark:text-red-400">{photoError}</p>
           )}

@@ -99,6 +99,15 @@
         "cd packages/server && set -a && [ -f ../../.env.local ] && source ../../.env.local; export SQLITE_DB_PATH=\"${SQLITE_DB_PATH:-../app/pantry.db}\" && set +a && cargo run"
       ],
       "port": 4001
+    },
+    {
+      "name": "eureka-media",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "export NVM_DIR=\"$HOME/.nvm\" && . \"$NVM_DIR/nvm.sh\" && nvm use && cd packages/app && set -a && source ../../.env.local && set +a && node scripts/eureka-media-server.mjs"
+      ],
+      "port": 3900
     }
   ]
 }

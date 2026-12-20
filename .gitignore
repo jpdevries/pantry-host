@@ -31,6 +31,8 @@ exports/
 packages/app/public/books/
 dist
 packages/app/public/uploads/
+# Eureka media browser files, copied from node_modules on install
+packages/app/public/eureka/
 packages/app/.cache/
 packages/app/public/network-info.json
 packages/app/.settings-overrides.json

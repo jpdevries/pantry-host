@@ -31,6 +31,7 @@
  * | /uploads/ images        | ASSETS_CACHE    | Cache-first (immortal)            |
  * | /api/wikibooks          | ASSETS_CACHE    | Cache-first (static dataset)      |
  * | HTML navigation         | BUILD_CACHE     | Network-first + timeout           |
+ * | /api/settings-read      | BUILD_CACHE     | Network-first, cache if offline   |
  * | Other same-origin       | BUILD_CACHE     | Stale-while-revalidate (.ok only) |
  * | recipes.cooklang.org    | COOKLANG_CACHE  | Cache-first 24h TTL + revalidate  |
  * | recipe-api.com          | COOKLANG_CACHE  | Cache-first 24h TTL + revalidate  |
@@ -401,6 +402,26 @@ self.addEventListener('fetch', (event) => {
             cache.match(request).then((cached) => cached ?? cache.match('/'))
           )
         )
+    );
+    return;
+  }
+
+  // --- Settings: network-first, cache only as the offline fallback ---
+  // Settings switch features on and off (media source, Pixabay, import
+  // tabs). Under the stale-while-revalidate handler below, a change saved
+  // on /settings only showed up one page load later.
+  if (url.pathname === '/api/settings-read') {
+    event.respondWith(
+      caches.open(BUILD_CACHE).then((cache) =>
+        fetchWithTimeout(request)
+          .then((response) => {
+            if (response.ok) cache.put(request, response.clone());
+            return response;
+          })
+          .catch((err) =>
+            cache.match(request).then((cached) => cached ?? Promise.reject(err))
+          )
+      )
     );
     return;
   }

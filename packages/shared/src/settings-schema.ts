@@ -20,7 +20,8 @@ export type SettingKey =
   | 'HARVEST_LOCATIONS'
   | 'STORE_BARCODE_META'
   | 'REVIEW_CONFIRM_DESTRUCTIVE'
-  | 'PREFER_BROWSER_CHROME';
+  | 'PREFER_BROWSER_CHROME'
+  | 'EUREKA_API_URL';
 
 export type SettingKind = 'text' | 'secret' | 'boolean' | 'enum';
 
@@ -147,6 +148,19 @@ export const SETTINGS_SCHEMA: SettingDef[] = [
     pattern: '[a-z0-9\\-]+(, ?[a-z0-9\\-]+)*',
     patternTitle: 'Lowercase kebab-case tags separated by commas (e.g. farmers-market, garden)',
     packages: ['app', 'web'],
+  },
+  {
+    key: 'EUREKA_API_URL',
+    label: 'Media source (Eureka) address',
+    description:
+      'Optional. The address of a Eureka media server you run, which can list S3-compatible storage, Google Drive, WebDAV or a folder on another machine. When set, the recipe form offers "Choose from media source" next to "Upload from device", and the photo you choose is copied into this kitchen. Leave empty to keep the feature off. The Eureka server has no sign-in of its own, so keep it on your home network or tailnet; it also has to allow requests from this site (CORS).',
+    kind: 'text',
+    placeholder: 'http://localhost:3900/',
+    pattern: 'https?://.+',
+    patternTitle: 'An http:// or https:// address',
+    externalLinkHref: 'https://github.com/markuptips/eureka',
+    externalLinkLabel: 'About Eureka',
+    packages: ['app'],
   },
 ];
 

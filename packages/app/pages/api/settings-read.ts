@@ -32,7 +32,8 @@ type SettingKey =
   | 'PIXABAY_FALLBACK_ENABLED'
   | 'HARVEST_LOCATIONS'
   | 'STORE_BARCODE_META'
-  | 'PREFER_BROWSER_CHROME';
+  | 'PREFER_BROWSER_CHROME'
+  | 'EUREKA_API_URL';
 const APP_KEYS: SettingKey[] = [
   'RECIPE_API_KEY',
   'SHOW_COCKTAILDB',
@@ -41,6 +42,7 @@ const APP_KEYS: SettingKey[] = [
   'HARVEST_LOCATIONS',
   'STORE_BARCODE_META',
   'PREFER_BROWSER_CHROME',
+  'EUREKA_API_URL',
 ];
 const SECRET_KEYS = new Set<SettingKey>(['RECIPE_API_KEY', 'PIXABAY_API_KEY']);
 
@@ -106,6 +108,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     // a misplaced shell export silently override the touch-first heuristic
     // for all users on this machine.
     PREFER_BROWSER_CHROME: undefined,
+    EUREKA_API_URL: process.env.EUREKA_API_URL,
   };
   // Overrides win over .env.local-derived process.env so user edits on
   // /settings take effect immediately without a restart.

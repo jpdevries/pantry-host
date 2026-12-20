@@ -5,6 +5,7 @@ import { listBlueskyRecipes, blueskyToRecipe, type ParsedRecipe, type BlueskyRec
 import ImportGrid, { captureActiveElement } from '@pantry-host/shared/components/ImportGrid';
 import PixabayImage from '@pantry-host/shared/components/PixabayImage';
 import { isBrowser, isServer } from '@pantry-host/shared/env';
+import RecipeCardBrowser from '@/components/RecipeCardBrowser';
 
 const FEED_API = 'https://feed.pantryhost.app/api/handles';
 const FEED_RECIPES_API = 'https://feed.pantryhost.app/api/recipes';
@@ -47,6 +48,18 @@ export default function BlueskyFeedBrowse() {
   const [pixabayKey, setPixabayKey] = useState<string | null>(null);
   const [pixabayEnabled, setPixabayEnabled] = useState(false);
   const pixabayActive = pixabayEnabled && !!pixabayKey;
+  // Opt-in: the media source address also serves the card browser. Its own
+  // read: the `?reveal=` request above answers with one key, not the list.
+  const [mediaSourceUrl, setMediaSourceUrl] = useState('');
+  useEffect(() => {
+    fetch('/api/settings-read')
+      .then((r) => r.ok ? r.json() : null)
+      .then((j: { values?: Record<string, string | null> } | null) => {
+        const media = j?.values?.EUREKA_API_URL?.trim();
+        if (media && /^https?:\/\//i.test(media)) setMediaSourceUrl(media);
+      })
+      .catch(() => {});
+  }, []);
   useEffect(() => {
     fetch('/api/settings-read?reveal=PIXABAY_API_KEY')
       .then((r) => r.ok ? r.json() : null)
@@ -300,6 +313,8 @@ export default function BlueskyFeedBrowse() {
           <div id="bsky-after-filters" tabIndex={-1} className="sr-only">Skipped filters</div>
         </div>
       )}
+
+      {mediaSourceUrl && <RecipeCardBrowser mediaSourceUrl={mediaSourceUrl} />}
 
       {/* Mode toggle */}
       <fieldset className="mb-6 card p-3 text-sm">

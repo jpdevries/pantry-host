@@ -14,22 +14,17 @@
  * layout shows the picture the media server draws, and the list layout is
  * text only.
  *
- * Expand (the row's link, Alt+Space, or Space on the focused card) opens a
- * quick preview of the whole recipe (`recipe-preview-element.ts`) in a dialog
- * over the browser, in place of the record's JSON in a new tab.
+ * Expand (the row's link, Alt+Space, or Space on the focused card) opens
+ * Eureka's Quick Preview over the browser, and its body is the whole recipe
+ * (`recipe-preview-element.ts`), where the record's JSON would be.
  */
-import { createElement, useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import MediaSourcePicker, {
   type MediaBrowserApi,
   type MediaHostAction,
-  type MediaPreview,
   type PickedMedia,
 } from '@pantry-host/shared/components/MediaSourcePicker';
-import {
-  defineRecipePreview,
-  RECIPE_PREVIEW_TAG,
-  type RecipePreviewElement,
-} from '@/components/recipe-preview-element';
+import { defineRecipePreview, RECIPE_PREVIEW_TAG } from '@/components/recipe-preview-element';
 import {
   defineRecipeCard,
   RECIPE_CARD_NAME,
@@ -46,6 +41,8 @@ interface Props {
 
 const NEWEST_FIRST = { by: 'editedOn', dir: 'descending' } as const;
 const CARDS = { [RECIPE_CARD_NAME]: RECIPE_CARD_TAG };
+/** What the Quick Preview shows for a recipe; Eureka sets the element's `entry`. */
+const PREVIEWS = { [RECIPE_CARD_NAME]: RECIPE_PREVIEW_TAG };
 
 interface RecipeEntry {
   path: string;
@@ -90,7 +87,6 @@ function turnOverAction(browser: MediaBrowserApi): MediaHostAction[] {
   ];
 }
 
-/** The expanded card. The entry is a property of the element, set once it is mounted. */
 /**
  * Four tiles, for the layouts the browser opens in. Drawn here at the weight
  * of Font Awesome Light: a stand-in for fa-th-large (light), whose source
@@ -116,26 +112,6 @@ function GridIcon() {
       <rect x="288" y="288" width="176" height="176" rx="24" />
     </svg>
   );
-}
-
-function RecipePreview({ entry }: { entry: unknown }) {
-  const ref = useRef<RecipePreviewElement | null>(null);
-  useEffect(() => {
-    defineRecipePreview();
-    if (ref.current) ref.current.entry = entry as RecipePreviewElement['entry'];
-  }, [entry]);
-  return createElement(RECIPE_PREVIEW_TAG, { ref });
-}
-
-/** What Expand shows for a recipe; anything else keeps Eureka's own Expand. */
-function previewRecipe(entry: unknown): MediaPreview | null {
-  const item = entry as RecipeEntry;
-  if (item.card !== RECIPE_CARD_NAME || !item.recipe) return null;
-  return {
-    title: item.recipe.name || 'Untitled recipe',
-    body: <RecipePreview entry={entry} />,
-    chooseLabel: 'Open recipe',
-  };
 }
 
 export default function RecipeCardBrowser({ mediaSourceUrl }: Props) {
@@ -178,6 +154,7 @@ export default function RecipeCardBrowser({ mediaSourceUrl }: Props) {
         type="button"
         onClick={() => {
           defineRecipeCard();
+          defineRecipePreview();
           setOpen(true);
         }}
         aria-haspopup="dialog"
@@ -203,7 +180,7 @@ export default function RecipeCardBrowser({ mediaSourceUrl }: Props) {
         compactList
         cards={CARDS}
         actions={turnOverAction}
-        preview={previewRecipe}
+        previews={PREVIEWS}
         storagePrefix="pantryhost-eureka-recipes__"
         onChoose={handleChosen}
       />

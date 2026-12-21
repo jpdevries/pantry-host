@@ -1,14 +1,15 @@
 /**
- * <recipe-preview>: the expanded recipe card, for the quick preview that
- * Expand opens over the Eureka media browser. Where <recipe-card> has room
+ * <recipe-preview>: the expanded recipe card, the body of the Quick Preview
+ * that Expand opens over the Eureka media browser. Where <recipe-card> has room
  * for a name and a few ingredient lines, this shows the whole record: photo,
  * who shared it, time and servings, the description, every ingredient and
  * the instructions.
  *
  * It is content only. The dialog around it (title, Close, the button that
- * opens the recipe, the dimmed backdrop, focus) belongs to whoever shows
- * it: today `MediaSourcePicker`, later Eureka's own preview if it gains one,
- * which is why this is an element and not a React component.
+ * chooses the recipe, the dimmed backdrop, focus) is Eureka's, which puts
+ * this element in the dialog's body and sets its `entry`
+ * (`previews` in `RecipeCardBrowser`, Eureka 3.0.0-alpha.29). That is why
+ * this is an element and not a React component.
  *
  * It draws at once from the listing entry (`entry.recipe`) and then fetches
  * the record's JSON from `entry.absoluteURL` for what the entry leaves out:

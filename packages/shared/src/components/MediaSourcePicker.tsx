@@ -19,7 +19,7 @@
  * recipe form copies the bytes into /uploads so the photo does not depend
  * on the media source staying reachable.
  */
-import { createElement, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { createElement, useEffect, useRef, useState } from 'react';
 import type { FileEntry } from '@markuptips/eureka-core';
 import Modal from './Modal';
 
@@ -51,8 +51,9 @@ interface Props {
   path?: string;
   /** Order to open in. */
   sort?: { by: 'filename' | 'dimensions' | 'fileSize' | 'editedOn'; dir: 'ascending' | 'descending' };
-  /** Show the folder panel from the start. Eureka makes every folder in it
-   *  a tab stop, so leave it closed when there are many. */
+  /** Show the folder panel from the start. Its tree is one tab stop with
+   *  arrow keys (Eureka 3.0.0-alpha.30; before that every folder was a tab
+   *  stop). */
   treeOpen?: boolean;
   /** Keeps this browser's remembered view apart from another's on the same
    *  site (a photo picker and a recipe browser should not share a layout). */
@@ -70,21 +71,18 @@ interface Props {
   /** Host actions for the rows: built once the browser is ready, with what
    *  they need to reach it. Called again on each opening. */
   actions?: (browser: MediaBrowserApi) => MediaHostAction[];
-  /** A quick preview for Expand. Return what to show for an entry, or null
-   *  to leave Eureka's own Expand (the file in a new tab). With it, Expand,
-   *  its Alt+Space shortcut and Space on the focused row open the preview in
-   *  a dialog over the browser. */
-  preview?: (entry: FileEntry) => MediaPreview | null;
+  /** Eureka's Quick Preview (3.0.0-alpha.29): Expand, Alt+Space and Space on
+   *  the focused row open the item large in Eureka's own dialog over the
+   *  listing, with Close, Choose and "Open in new tab". Off by default, where
+   *  Expand opens the file in a tab and Space selects the row. Giving
+   *  `previews` turns it on. */
+  quickPreview?: boolean;
+  /** Host-defined preview bodies (Eureka 3.0.0-alpha.29): entry `card` name to
+   *  the tag of a custom element this page defines. Eureka puts it in the
+   *  Quick Preview's body and sets its `entry`; unlike a card it may hold
+   *  links and buttons. Entries with no mapping get Eureka's own large view. */
+  previews?: Record<string, string>;
   onChoose: (file: PickedMedia) => void;
-}
-
-/** What a quick preview shows. */
-export interface MediaPreview {
-  /** The preview dialog's title and accessible name. */
-  title: string;
-  body: ReactNode;
-  /** The button that chooses the previewed file. Default "Choose". */
-  chooseLabel?: string;
 }
 
 /** A row action the host adds (Eureka spec 01 CON-12a). */
@@ -127,10 +125,16 @@ const HOST_CSS = `
 /* Eureka's root lays itself out (3.0.0-alpha.25): given a bounded height, as
  * the dialog gives it here, the wide frame scrolls the file listing inside
  * itself and the narrow frame scrolls the root as a whole.
- * On a wide but short window keep the listing usable: past this the root
- * scrolls instead of squeezing the list to a sliver. */
+ * A window can be wide and still too short for that frame (640 by 400, a
+ * laptop window at 200% zoom): the toolbar took most of the height and the
+ * listing was left one row. There the browser keeps its full height and the
+ * root scrolls it whole, as the narrow frame does. The query is the one
+ * Eureka 3.0.0-alpha.31 uses for its own full-height root; a root the host
+ * bounds, as the dialog does here, has to repeat it. */
+@media (max-height: 29.99em), (max-width: 49.99em) and (max-height: 44.99em) {
+  .pantry-eureka > eureka-browser { flex-shrink: 0; }
+}
 @container eureka (min-width: 40em) {
-  .pantry-eureka > eureka-browser { min-block-size: 24rem; }
   /* compactList: the list layout without its picture column (the narrow
    * frame's list has none already) and with a smaller choose control, which
    * is what set the row's height once the picture was gone. Eureka places
@@ -218,8 +222,6 @@ function toPicked(entry: FileEntry, api: string): PickedMedia | null {
   return { url, filename: entry.filename, fileSize: entry.fileSize, dimensions: entry.dimensions, alt: entry.alt, entry };
 }
 
-const isSpace = (event: KeyboardEvent) => event.code === 'Space' || event.key === ' ';
-
 let starting: Promise<string> | null = null;
 
 /** Where the current version's files are. The copy script puts them in a
@@ -305,7 +307,8 @@ export default function MediaSourcePicker({
   compactList = false,
   cards,
   actions,
-  preview,
+  quickPreview,
+  previews,
   onChoose,
 }: Props) {
   const base = withSlash(assetsBase);
@@ -320,40 +323,10 @@ export default function MediaSourcePicker({
   // same words a change, so it is announced again.
   const [spoken, setSpoken] = useState({ text: '', turn: 0 });
   const hostRef = useRef<HTMLElement | null>(null);
-  const rootRef = useRef<HTMLDivElement | null>(null);
-  const frameRef = useRef<HTMLDivElement | null>(null);
   const actionsRef = useRef(actions);
   actionsRef.current = actions;
-  const previewRef = useRef(preview);
-  previewRef.current = preview;
-  const hasPreview = !!preview;
-  const [previewing, setPreviewing] = useState<{ entry: FileEntry; view: MediaPreview } | null>(null);
-  // While the preview is up the browser behind it is inert: out of the tab
-  // order and hidden from assistive tech. Radix hides what is outside a
-  // dialog with aria-hidden but skips anything holding a live region, and
-  // Eureka has several, so on its own it left the whole browser exposed.
-  // Set by hand, not from state: it has to be off before focus returns.
-  const setBrowserInert = (inert: boolean) => frameRef.current?.toggleAttribute('inert', inert);
-  const closePreview = () => {
-    setBrowserInert(false);
-    setPreviewing(null);
-  };
-  // Outlives the preview: focus goes back to this row once it has closed.
-  const previewPath = useRef<string | null>(null);
-  // Eureka may have redrawn the row meanwhile, so look it up when asked.
-  const previewReturn = useMemo<RefObject<HTMLElement | null>>(
-    () => ({
-      get current() {
-        const el = hostRef.current;
-        const path = previewPath.current;
-        if (!el || path === null) return null;
-        return (
-          Array.from(el.querySelectorAll<HTMLElement>('tr[data-path]')).find((row) => row.dataset.path === path) ?? null
-        );
-      },
-    }),
-    [],
-  );
+  const previewsKey = previews ? JSON.stringify(previews) : '';
+  const previewOn = quickPreview ?? !!previews;
   const cardsKey = cards ? JSON.stringify(cards) : '';
   // The element is created once per opening; keep the latest callbacks
   // without re-binding its listeners.
@@ -367,7 +340,6 @@ export default function MediaSourcePicker({
       setPhase('idle');
       setMessage('');
       setSpoken({ text: '', turn: 0 });
-      closePreview();
       return;
     }
     let cancelled = false;
@@ -425,15 +397,17 @@ export default function MediaSourcePicker({
     };
   }, [open, api, phase]);
 
-  // Cards and actions are properties of the element, not attributes: an
-  // action carries a function. Set once Eureka's script has defined the
-  // element, so the values reach its setters. A Eureka without them keeps
-  // the picture and gets no actions.
+  // Cards, previews and actions are properties of the element, not
+  // attributes: an action carries a function. Set once Eureka's script has
+  // defined the element, so the values reach its setters. A Eureka without
+  // them keeps the picture, its own Expand, and gets no actions.
   useEffect(() => {
     const el = hostRef.current as (HTMLElement & {
       cards?: Record<string, string>;
+      previews?: Record<string, string>;
       actions?: MediaHostAction[];
       cardFor?: (path: string) => HTMLElement | null;
+      focusItem?: (path: string) => boolean;
     }) | null;
     if (!open || !el || phase !== 'ready') return;
     let cancelled = false;
@@ -441,6 +415,10 @@ export default function MediaSourcePicker({
       if (cancelled) return;
       const supportsCards = typeof el.cardFor === 'function';
       if (cardsKey && supportsCards) el.cards = JSON.parse(cardsKey) as Record<string, string>;
+      // `focusItem` arrived with the Quick Preview (3.0.0-alpha.28).
+      if (previewsKey && typeof el.focusItem === 'function') {
+        el.previews = JSON.parse(previewsKey) as Record<string, string>;
+      }
       const build = actionsRef.current;
       if (!build) return;
       el.actions = build({
@@ -457,75 +435,15 @@ export default function MediaSourcePicker({
     return () => {
       cancelled = true;
     };
-  }, [open, phase, cardsKey]);
-
-  // Quick preview. Eureka's Expand is a plain link to the file in a new tab,
-  // with Alt+Space as its shortcut, and has no hook of its own yet. So the
-  // picker catches it on the way down to Eureka: the Expand link wherever it
-  // is drawn (row toolbar, tile menu, details panel), Alt+Space, and plain
-  // Space on the focused row, as in a file manager's quick look. A click with
-  // a modifier key still opens the file in a tab. An entry the host has no
-  // preview for is left to Eureka.
-  useEffect(() => {
-    const root = rootRef.current;
-    const el = hostRef.current as (HTMLElement & { state?: { listing?: { entries?: unknown[] } } }) | null;
-    if (!open || !root || !el || phase !== 'ready' || !hasPreview) return;
-    const files = () =>
-      ((el.state?.listing?.entries ?? []) as FileEntry[]).filter((entry) => typeof entry.filename === 'string');
-    const entryAt = (path: string | undefined) =>
-      path === undefined ? undefined : files().find((entry) => entry.path === path);
-    const entryForLink = (link: HTMLAnchorElement) => {
-      const row = link.closest<HTMLElement>('tr[data-path]');
-      if (row) return entryAt(row.dataset.path);
-      return files().find((entry) => toPicked(entry, api)?.url === link.href);
-    };
-    const show = (entry: FileEntry | undefined) => {
-      const view = entry ? previewRef.current?.(entry) : null;
-      if (!entry || !view) return false;
-      previewPath.current = entry.path;
-      setBrowserInert(true);
-      setPreviewing({ entry, view });
-      return true;
-    };
-    const onClick = (event: MouseEvent) => {
-      if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-      const link = (event.target as Element | null)?.closest?.<HTMLAnchorElement>('a[data-action="expand"]');
-      // Only the link's own navigation is cancelled: the click still reaches
-      // Eureka, which closes the tile menu it came from.
-      if (link && show(entryForLink(link))) event.preventDefault();
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (!isSpace(event) || event.ctrlKey || event.metaKey || event.shiftKey || event.repeat) return;
-      const target = event.target as HTMLElement | null;
-      if (!target || typeof target.closest !== 'function') return;
-      const link = target.closest<HTMLAnchorElement>('a[data-action="expand"]');
-      const row = !link && target.matches('tr[data-path]') ? target : null;
-      const entry = link ? entryForLink(link) : row ? entryAt(row.dataset.path) : undefined;
-      if (!show(entry)) return;
-      // Eureka would select the row on Space and open a tab on Alt+Space.
-      event.preventDefault();
-      event.stopPropagation();
-    };
-    root.addEventListener('click', onClick, true);
-    root.addEventListener('keydown', onKeyDown, true);
-    return () => {
-      root.removeEventListener('click', onClick, true);
-      root.removeEventListener('keydown', onKeyDown, true);
-    };
-  }, [open, phase, api, hasPreview]);
-
-  const choosePreviewed = () => {
-    const picked = previewing ? toPicked(previewing.entry, api) : null;
-    closePreview();
-    if (picked) chooseRef.current(picked);
-  };
+  }, [open, phase, cardsKey, previewsKey]);
 
   // Escape belongs to Eureka first. Radix hears the key before anything
   // inside the dialog and closes on it unless the event is default-prevented,
   // so one press would close the whole picker from inside Eureka's keyboard
   // shortcuts dialog. Eureka's `dismiss()` (3.0.0-alpha.25) closes its own
-  // innermost layer (a dialog, the row menu, filter text being typed, checked
-  // items) and says whether there was one; only then is the picker kept open.
+  // innermost layer (a dialog, the Quick Preview among them, the row menu,
+  // filter text being typed, checked items) and says whether there was one;
+  // only then is the picker kept open.
   const keepOpenOnEscape = (event: KeyboardEvent) => {
     const el = hostRef.current as (HTMLElement & { dismiss?: () => boolean }) | null;
     if (el && typeof el.dismiss === 'function' && el.dismiss()) event.preventDefault();
@@ -534,7 +452,7 @@ export default function MediaSourcePicker({
   return (
     <Modal open={open} onClose={onClose} title={title} fullScreen onEscapeKeyDown={keepOpenOnEscape}>
       {/* Full screen: a file listing needs the room, on a phone most of all. */}
-      <div ref={frameRef} className="flex flex-col flex-1 min-h-0" data-requires-js>
+      <div className="flex flex-col flex-1 min-h-0" data-requires-js>
         <style>{HOST_CSS}</style>
         <div className="flex items-center justify-between gap-4 px-4 py-3 border-b border-[var(--color-border-card)]">
           {/* The Modal already renders the title as the dialog's heading for
@@ -558,7 +476,6 @@ export default function MediaSourcePicker({
           {spoken.turn % 2 ? '\u00a0' : ''}
         </p>
         <div
-          ref={rootRef}
           className="eureka-root pantry-eureka flex-1 min-h-0 overflow-auto"
           data-compact-list={compactList ? '' : undefined}
         >
@@ -583,6 +500,7 @@ export default function MediaSourcePicker({
               'no-move': '',
               'no-crop': '',
               'no-download': '',
+              ...(previewOn ? {} : { 'no-quick-preview': '' }),
               'no-fullscreen': '',
               'no-welcome': '',
               },
@@ -597,45 +515,6 @@ export default function MediaSourcePicker({
             )}
         </div>
       </div>
-      {/* The quick preview: a second dialog over the browser. Radix stacks
-          them, so Escape and a click on the dimmed backdrop close only this
-          one, and the browser behind is inert and hidden from assistive tech
-          meanwhile. */}
-      <Modal
-        open={!!previewing}
-        onClose={closePreview}
-        title={previewing?.view.title ?? ''}
-        wide
-        dismissOnBackdrop
-        returnFocusTo={previewReturn}
-      >
-        {previewing && (
-          <>
-            {/* The buttons sit the same distance from the panel's edge as from
-                its top and bottom; a wider gap at the side read as a stray margin. */}
-            <div className="flex items-center justify-between gap-4 pl-4 pr-2 py-2 border-b border-[var(--color-border-card)]">
-              <p className="text-lg font-semibold" aria-hidden="true">{previewing.view.title}</p>
-              <button type="button" onClick={closePreview} className="btn-secondary text-sm">
-                Close
-              </button>
-            </div>
-            {/* A tab stop of its own, so the keyboard can scroll it. */}
-            <div
-              className="flex-1 min-h-0 overflow-auto"
-              tabIndex={0}
-              role="group"
-              aria-label={`${previewing.view.title}, preview`}
-            >
-              {previewing.view.body}
-            </div>
-            <div className="flex justify-end gap-3 pl-4 pr-2 py-2 border-t border-[var(--color-border-card)]">
-              <button type="button" onClick={choosePreviewed} className="btn-primary text-sm">
-                {previewing.view.chooseLabel ?? 'Choose'}
-              </button>
-            </div>
-          </>
-        )}
-      </Modal>
     </Modal>
   );
 }

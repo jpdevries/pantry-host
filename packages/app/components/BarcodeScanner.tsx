@@ -31,6 +31,10 @@ interface Props {
   cooldownMs?: number;
 }
 
+// A hung lookup must end, or its pending row keeps Review disabled. Longer than
+// the 8 s the API route gives Open Food Facts, so its own error arrives first.
+const LOOKUP_TIMEOUT_MS = 10_000;
+
 /**
  * BarcodeScanner — uses native BarcodeDetector API where available,
  * falls back to @zxing/browser. Camera stream persists until unmounted.
@@ -106,7 +110,9 @@ export default function BarcodeScanner({ onScan, onError, onDetect, cooldownMs =
       signalRead(code);
 
       try {
-        const res = await fetch(`/api/lookup-barcode?code=${encodeURIComponent(code)}`);
+        const res = await fetch(`/api/lookup-barcode?code=${encodeURIComponent(code)}`, {
+          signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS),
+        });
         if (!res.ok) {
           const json = await res.json() as { error: string };
           onErrorRef.current?.(`Product not found for barcode ${code}: ${json.error}`, code);

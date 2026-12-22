@@ -123,7 +123,8 @@ export default function BarcodeScanner({ onScan, onError, onDetect, cooldownMs =
             try {
               const barcodes = await detector.detect(videoRef.current);
               for (const b of barcodes) {
-                await handleBarcode(b.rawValue);
+                // Not awaited: a slow lookup must not pause reading the next one.
+                void handleBarcode(b.rawValue);
               }
             } catch { /* ignore detection errors */ }
             animFrameId = requestAnimationFrame(scanLoop);

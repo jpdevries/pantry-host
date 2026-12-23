@@ -212,7 +212,8 @@ async fn main() -> anyhow::Result<()> {
 }
 
 /// Pre-setup gate: navigation requests to non-installer paths are bounced to
-/// `/setup`; post-setup, requests to `/setup` are bounced back to `/`. Asset
+/// `/setup`; post-setup, requests to `/setup` are bounced back to `/` (all but
+/// `/setup/wifi`, which is how you change networks later). Asset
 /// + API + GraphQL paths always pass through so the installer SPA itself
 /// (and curl-driven sanity checks) work.
 async fn route_by_setup(
@@ -237,6 +238,11 @@ async fn route_by_setup(
 
     let setup_done = routes::setup::is_setup_complete(&state);
     let on_setup = path == "/setup" || path.starts_with("/setup/");
+    // The WiFi step doubles as the "change network" page, so it stays reachable
+    // after setup. Its scan + connect endpoints are owner-gated.
+    if setup_done && path.trim_end_matches('/') == "/setup/wifi" {
+        return next.run(req).await;
+    }
 
     match (setup_done, on_setup) {
         (false, false) => Redirect::temporary("/setup").into_response(),

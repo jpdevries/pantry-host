@@ -52,6 +52,18 @@ def log(msg):
     print(f"[wifi-portal] {msg}", flush=True)
 
 
+# A saved network gets this long to connect at boot before the portal opens.
+JOIN_GRACE = int(os.environ.get("WIFI_PORTAL_JOIN_GRACE", "120"))
+# While the portal is open only because the saved network was out of reach, try
+# that network again this often. After a power cut the router can take longer to
+# start than we do, and nobody should have to step in for that.
+RETRY_EVERY = int(os.environ.get("WIFI_PORTAL_RETRY_EVERY", "300"))
+# Trying again drops the hotspot, so hold off while someone is using the page,
+# but not for ever: a phone can sit on the hotspot unattended.
+RETRY_IDLE = int(os.environ.get("WIFI_PORTAL_RETRY_IDLE", "180"))
+RETRY_MAX_WAIT = RETRY_EVERY * 3
+
+
 # --- shared state --------------------------------------------------------
 _lock = threading.Lock()
 stop = threading.Event()
@@ -62,7 +74,12 @@ state = {
     "ssid": None,
     "message": None,
     "networks": [],
+    "last_visit": 0.0,  # time.monotonic() of the last page load or submit
 }
+SAVED_UNREACHABLE = (
+    "Your pantry couldn\u2019t connect to its saved Wi-Fi. Choose a network below, "
+    "or leave it be and it will keep trying."
+)
 ap_ssid = None  # PantryHost-<serial4>; set in main(), read by the workers
 
 
@@ -89,17 +106,18 @@ def _unescape(field):
     return field.replace("\\:", ":").replace("\\\\", "\\")
 
 
-def has_saved_client_network():
-    """True iff a *usable* non-AP WiFi client profile exists — one that will
-    actually carry the device online (currently active, or autoconnect-enabled).
+def saved_client_networks():
+    """Names of the *usable* non-AP WiFi client profiles: ones NM would carry the
+    device online with (currently active, or autoconnect-enabled).
 
     Deliberately ignores a saved-but-autoconnect=no profile: connect_worker
     creates the client profile with autoconnect OFF and only flips it ON once
     the join is verified, so a profile left dormant by a killed/mid-flight
     connect can't suppress the portal here — it re-pops on the next boot."""
     proc = nm(["-t", "-f", "TYPE,NAME,AUTOCONNECT,ACTIVE", "connection", "show"])
+    names = []
     if proc.returncode != 0:
-        return False
+        return names
     for line in proc.stdout.splitlines():
         # TYPE (first, no special chars) : NAME (may contain escaped colons) :
         # AUTOCONNECT (yes/no) : ACTIVE (yes/no). Peel the bracketing fields off
@@ -110,11 +128,40 @@ def has_saved_client_network():
         rest, _, active = rest.rpartition(":")
         name_esc, _, autoconnect = rest.rpartition(":")
         name = _unescape(name_esc)
-        if name == AP_CON_NAME:
-            continue
-        if autoconnect == "yes" or active == "yes":
-            log(f"usable saved WiFi network present ({name!r}) — skipping portal")
+        if name != AP_CON_NAME and "yes" in (autoconnect, active):
+            names.append(name)
+    return names
+
+
+def online():
+    """True once a WiFi or Ethernet device is connected. Reads the devices, not
+    NM's overall state, so loopback or a VPN tunnel can't pass for a network."""
+    proc = nm(["-t", "-f", "TYPE,STATE", "device"], timeout=10)
+    return any(
+        line in ("wifi:connected", "ethernet:connected")
+        for line in proc.stdout.splitlines()
+    )
+
+
+def wait_until(check, seconds, delay=2):
+    deadline = time.monotonic() + seconds
+    while not stop.is_set():
+        if check():
             return True
+        if time.monotonic() >= deadline:
+            return False
+        stop.wait(delay)
+    return False
+
+
+def radio_ready():
+    """True once NM can use the radio. The stock kernel loads the WiFi driver
+    late, and an AP raised before then just fails."""
+    proc = nm(["-t", "-f", "DEVICE,STATE", "device"], timeout=10)
+    for line in proc.stdout.splitlines():
+        device, _, dev_state = line.partition(":")
+        if device == AP_IFACE:
+            return dev_state not in ("unavailable", "unmanaged")
     return False
 
 
@@ -241,7 +288,7 @@ def connect_worker(ssid, psk):
     killed mid-flight (SIGTERM/reboot — it's a daemon thread, abruptly torn down
     at interpreter exit), the worst it can leave behind is a dormant
     autoconnect=no profile. NM won't auto-join that (so a bad PSK can't strand a
-    headless device), and has_saved_client_network() ignores it (so the portal
+    headless device), and saved_client_networks() ignores it (so the portal
     re-pops next boot). Only a fully-verified network gets autoconnect=yes."""
     time.sleep(1.0)
     nm(["connection", "down", AP_CON_NAME], check=False)
@@ -288,6 +335,48 @@ def _connect_failed(profile, ssid, msg):
         state["message"] = msg
         state["ssid"] = ssid
         state["in_flight"] = False
+
+
+def retry_saved_networks():
+    """Drop the AP and try each saved network. Returns True if one connected;
+    otherwise the AP is back up, with a fresh list of what is in range."""
+    with _lock:
+        if state["in_flight"]:
+            return False
+        state["in_flight"] = True
+        state["phase"] = "rescanning"
+    log("trying the saved network again")
+    nm(["connection", "down", AP_CON_NAME], check=False)
+    nets = scan_networks()
+    for name in saved_client_networks():
+        up = nm(["--wait", "45", "connection", "up", name], timeout=70)
+        if up.returncode == 0 and wait_until(online, 5, 1):
+            log(f"back online with {name!r} — handing off to pantry-server")
+            remove_captive_dns()
+            stop.set()
+            return True
+    raise_ap(ap_ssid)
+    with _lock:
+        state["networks"] = nets
+        state["phase"] = "failed"
+        state["message"] = SAVED_UNREACHABLE
+        state["in_flight"] = False
+    return False
+
+
+def retry_loop():
+    """Run until the portal is done, retrying the saved network now and then."""
+    opened = time.monotonic()
+    while not stop.wait(min(5, RETRY_EVERY)):
+        now = time.monotonic()
+        with _lock:
+            idle = now - state["last_visit"]
+        waited = now - opened
+        if waited < RETRY_EVERY or (idle < RETRY_IDLE and waited < RETRY_MAX_WAIT):
+            continue
+        if retry_saved_networks():
+            return
+        opened = time.monotonic()
 
 
 def rescan_worker():
@@ -957,6 +1046,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?", 1)[0]
         if path == "/":
+            self._visited()
             self._send_html(200, render_portal())
         else:
             # Everything else — OS captive-probe URLs (Apple /hotspot-detect.html,
@@ -968,6 +1058,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = self.path.split("?", 1)[0]
+        self._visited()
         params = urllib.parse.parse_qs(self._read_body())
         if path == "/connect":
             self._handle_connect(params)
@@ -1011,6 +1102,10 @@ class Handler(BaseHTTPRequestHandler):
         self._send_html(200, render_rescanning())
         self._flush()
         threading.Thread(target=rescan_worker, daemon=True).start()
+
+    def _visited(self):
+        with _lock:
+            state["last_visit"] = time.monotonic()
 
     # -- low-level response helpers --
     def _read_body(self):
@@ -1075,12 +1170,25 @@ def main():
     # Defensive: make sure the radio is unblocked before we look for networks.
     nm(["radio", "wifi", "on"], check=False)
 
-    # Fast gate — a provisioned device never pays the portal cost.
-    if has_saved_client_network():
-        log("device already provisioned; exiting so NM can autoconnect")
-        return 0
+    # A device with a saved network only needs the portal if that network is out
+    # of reach: a new router, a changed password, a different house.
+    saved = saved_client_networks()
+    if saved:
+        log(f"saved WiFi network present ({saved[0]!r}); waiting for it to connect")
+        if wait_until(online, JOIN_GRACE):
+            log("online; no portal needed")
+            return 0
+        if stop.is_set():
+            return 0
+        log(f"not online after {JOIN_GRACE}s — bringing up the captive portal")
+        with _lock:
+            state["phase"] = "failed"
+            state["message"] = SAVED_UNREACHABLE
+    else:
+        log("no saved WiFi network — bringing up the captive portal")
 
-    log("no saved WiFi network — bringing up the captive portal")
+    if not wait_until(radio_ready, 60):
+        log(f"{AP_IFACE} is not ready; trying anyway")
     with _lock:
         state["networks"] = scan_networks()
     write_captive_dns()
@@ -1097,7 +1205,10 @@ def main():
     suffix = "" if PORT == 80 else f":{PORT}"
     log(f"portal ready — join {ap_ssid!r}, browse to http://{AP_GATEWAY}{suffix}/")
 
-    stop.wait()  # set by connect_worker on success, or by SIGTERM/SIGINT
+    if saved:
+        threading.Thread(target=retry_loop, daemon=True).start()
+
+    stop.wait()  # set by a worker on success, or by SIGTERM/SIGINT
     log("stopping portal HTTP server")
     httpd.shutdown()
     return 0

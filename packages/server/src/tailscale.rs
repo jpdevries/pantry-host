@@ -27,6 +27,8 @@ use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
+use crate::privileged::{self, Request};
+
 /// Resolved tailscale binary location + version string, captured once at boot.
 /// `None` everywhere if the binary isn't on PATH.
 #[derive(Debug, Clone)]
@@ -60,11 +62,12 @@ impl TailscaleInfo {
     }
 }
 
-/// Run `sudo -n <args>` and report whether it succeeded. Best-effort by
-/// design: on the Pi image the service user has passwordless sudo, so these
-/// succeed; in dev there's no systemd (macOS) or no NOPASSWD rule (`-n` then
-/// fails fast instead of prompting), and we simply carry on. All fds are
-/// detached so a blocking notify-type start can't deadlock on stdio.
+/// Run `sudo -n <args>` and report whether it succeeded. Only for installs
+/// without the root helper (see [`crate::privileged`]), and best-effort by
+/// design: on a Pi whose service user has passwordless sudo these succeed; in
+/// dev there's no systemd (macOS) or no NOPASSWD rule (`-n` then fails fast
+/// instead of prompting), and we simply carry on. All fds are detached so a
+/// blocking notify-type start can't deadlock on stdio.
 fn sudo(args: &[&str]) -> bool {
     let res = Command::new("sudo")
         .arg("-n")
@@ -274,7 +277,7 @@ fn pretty_tailnet(s: &StatusJson) -> String {
 
 fn check_serve(bin: &std::path::Path, graphql_port: u16, s: &StatusJson) -> Option<String> {
     let serve: ServeStatusJson = run_json(bin, &["serve", "status", "--json"]).ok()?;
-    let needle = format!("http://127.0.0.1:{graphql_port}");
+    let needle = serve_target(graphql_port);
     // Each `Web` entry is keyed by `<host>:<port>` and has a Handlers map
     // of `<path>` → `{ Proxy: "..." }`. Walk both layers looking for a
     // proxy that points at our local port.
@@ -344,96 +347,97 @@ pub fn start_connect(info: &TailscaleInfo, connect: &ConnectStateHandle, hostnam
     let connect = Arc::clone(connect);
 
     std::thread::spawn(move || {
-        // `--operator` lets the named local user run `tailscale` CLI commands
-        // (status, logout, set, etc.) without sudo. We default to the systemd
-        // unit's User= (`pi` on the Pi image) but honor TAILSCALE_OPERATOR so
-        // the image build can override per deployment.
-        let operator = std::env::var("TAILSCALE_OPERATOR")
-            .ok()
-            .or_else(|| std::env::var("USER").ok())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "pi".to_string());
-        let operator_arg = format!("--operator={operator}");
-
-        // The Pi image defers tailscaled off the boot path, so it may not be
-        // running yet on the very first link. Start it (blocks until ready)
-        // before we hand it work.
-        ensure_daemon_running(&bin, &operator_arg);
-
-        let child = Command::new(&bin)
-            .args([
-                "up",
-                "--hostname",
-                &hostname,
-                "--timeout",
-                "0s",
-                operator_arg.as_str(),
-            ])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn();
-
-        let mut child = match child {
-            Ok(c) => c,
-            Err(e) => {
-                let mut guard = connect.lock().expect("connect state mutex poisoned");
-                guard.in_flight = false;
-                guard.last_message = Some(format!("failed to spawn tailscale: {e}"));
-                tracing::warn!("tailscale up spawn failed: {e}");
-                return;
+        let on_line = |line: String| {
+            let mut guard = connect.lock().expect("connect state mutex poisoned");
+            if guard.auth_url.is_none() {
+                if let Some(url) = extract_login_url(&line) {
+                    tracing::info!("tailscale login URL captured");
+                    guard.auth_url = Some(url);
+                }
             }
+            guard.last_message = Some(line);
         };
 
-        // Stream stderr line-by-line. `tailscale up` prints something like:
-        //   "To authenticate, visit:\n\n        https://login.tailscale.com/a/XXXXXXXX\n\n"
-        // We capture the first URL we see and stash it for the UI.
-        if let Some(stderr) = child.stderr.take() {
-            let connect_for_thread = Arc::clone(&connect);
-            std::thread::spawn(move || {
-                let reader = BufReader::new(stderr);
-                for line in reader.lines().map_while(Result::ok) {
-                    if let Some(url) = extract_login_url(&line) {
-                        let mut guard = connect_for_thread
-                            .lock()
-                            .expect("connect state mutex poisoned");
-                        if guard.auth_url.is_none() {
-                            tracing::info!("tailscale login URL captured");
-                            guard.auth_url = Some(url);
-                        }
-                    }
-                    let mut guard = connect_for_thread
-                        .lock()
-                        .expect("connect state mutex poisoned");
-                    guard.last_message = Some(line);
-                }
-            });
-        }
+        let result = match privileged::socket() {
+            Some(socket) => {
+                privileged::call(&socket, &Request::TailscaleUp { hostname }, on_line).map(|_| ())
+            }
+            None => up_with_sudo(&bin, &hostname, on_line),
+        };
 
-        // Wait for the child. `tailscale up` blocks until either auth
-        // succeeds or it errors out — we don't impose a timeout because
-        // the human user is the rate-limiting step.
-        let exit = child.wait();
         let mut guard = connect.lock().expect("connect state mutex poisoned");
         guard.in_flight = false;
         guard.auth_url = None;
-        match exit {
-            Ok(s) if s.success() => {
-                guard.last_message = Some("Tailscale connected.".to_string());
-                // Node is linked — make tailscaled survive reboots so the
-                // tunnel comes back automatically from here on.
-                persist_daemon_enabled();
-            }
-            Ok(s) => {
-                guard.last_message = Some(format!(
-                    "tailscale up exited with code {}",
-                    s.code().unwrap_or(-1)
-                ));
-            }
+        guard.last_message = Some(match result {
+            Ok(()) => "Tailscale connected.".to_string(),
             Err(e) => {
-                guard.last_message = Some(format!("tailscale up wait failed: {e}"));
+                tracing::warn!("tailscale up failed: {e}");
+                e
             }
-        }
+        });
     });
+}
+
+/// Link the device on an install without the root helper: `sudo` for the
+/// daemon, and `tailscale up` as ourselves.
+fn up_with_sudo(
+    bin: &std::path::Path,
+    hostname: &str,
+    on_line: impl FnMut(String),
+) -> Result<(), String> {
+    // `--operator` lets the named local user run `tailscale` CLI commands
+    // (status, logout, set, etc.) without sudo. We default to the systemd
+    // unit's User= but honor TAILSCALE_OPERATOR so a deployment can override it.
+    let operator = std::env::var("TAILSCALE_OPERATOR")
+        .ok()
+        .or_else(|| std::env::var("USER").ok())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "pi".to_string());
+    let operator_arg = format!("--operator={operator}");
+
+    // tailscaled may be kept off the boot path, so it may not be running yet on
+    // the very first link. Start it (blocks until ready) before we hand it work.
+    ensure_daemon_running(bin, &operator_arg);
+    run_up(bin, hostname, &[&operator_arg], on_line)?;
+    // Node is linked: make tailscaled survive reboots so the tunnel comes back
+    // automatically from here on.
+    persist_daemon_enabled();
+    Ok(())
+}
+
+/// Run `tailscale up`, passing each line it prints to `on_line`. The login URL
+/// is one of them:
+///   "To authenticate, visit:\n\n        https://login.tailscale.com/a/XXXXXXXX\n\n"
+///
+/// Blocks until auth succeeds or it errors out. We don't impose a timeout
+/// because the human user is the rate-limiting step.
+pub fn run_up(
+    bin: &std::path::Path,
+    hostname: &str,
+    extra_args: &[&str],
+    mut on_line: impl FnMut(String),
+) -> Result<(), String> {
+    let mut child = Command::new(bin)
+        .args(["up", "--hostname", hostname, "--timeout", "0s"])
+        .args(extra_args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("failed to spawn tailscale: {e}"))?;
+    if let Some(stderr) = child.stderr.take() {
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            on_line(line);
+        }
+    }
+    match child.wait() {
+        Ok(s) if s.success() => Ok(()),
+        Ok(s) => Err(format!(
+            "tailscale up exited with code {}",
+            s.code().unwrap_or(-1)
+        )),
+        Err(e) => Err(format!("tailscale up wait failed: {e}")),
+    }
 }
 
 fn extract_login_url(line: &str) -> Option<String> {
@@ -453,13 +457,14 @@ fn extract_login_url(line: &str) -> Option<String> {
 /// async contexts. Returns the updated TailscaleState so the caller can
 /// hand it back to the UI in one round trip.
 pub fn enable_serve(info: &TailscaleInfo, graphql_port: u16) -> anyhow::Result<()> {
+    if let Some(socket) = privileged::socket() {
+        let request = Request::TailscaleServe { port: graphql_port };
+        privileged::call(&socket, &request, |_| ())
+            .map_err(|e| anyhow::anyhow!("tailscale serve failed: {e}"))?;
+        return Ok(());
+    }
     let out = Command::new(&info.path)
-        .args([
-            "serve",
-            "--bg",
-            "--https=443",
-            &format!("http://127.0.0.1:{graphql_port}"),
-        ])
+        .args(serve_args(&serve_target(graphql_port)))
         .output()?;
     if !out.status.success() {
         anyhow::bail!(
@@ -468,4 +473,13 @@ pub fn enable_serve(info: &TailscaleInfo, graphql_port: u16) -> anyhow::Result<(
         );
     }
     Ok(())
+}
+
+/// The address `tailscale serve` proxies to, always on this device.
+pub fn serve_target(port: u16) -> String {
+    format!("http://127.0.0.1:{port}")
+}
+
+pub fn serve_args(target: &str) -> [&str; 4] {
+    ["serve", "--bg", "--https=443", target]
 }

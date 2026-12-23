@@ -167,6 +167,12 @@ if [ -z "${USER_PASSWORD:-}" ] && [ -z "${SSH_AUTHORIZED_KEYS:-}" ]; then
   die "set USER_PASSWORD or SSH_AUTHORIZED_KEYS in $ENV_FILE — otherwise the Pi has no way in"
 fi
 
+# Anything on the network can try to log in with it, the server included, and
+# whoever logs in can use sudo.
+if [ "${USER_PASSWORD:-}" = "raspberry" ]; then
+  warn "USER_PASSWORD is the well-known default. Change it in $ENV_FILE before giving this image to anyone."
+fi
+
 # Dependencies --------------------------------------------------------------
 
 need() { command -v "$1" >/dev/null 2>&1 || die "missing dependency: $1"; }

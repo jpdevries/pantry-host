@@ -9,8 +9,8 @@
 #   ./kernel/deploy-live.sh pi@100.x.y.z out-dir    # over Tailscale, explicit dir
 #   ./kernel/deploy-live.sh --reboot                # reboot the Pi when done
 #
-# Requires: SSH access to the Pi (key or password) with passwordless sudo —
-# the Pantry image grants `pi` NOPASSWD sudo (see customize.sh). Build the
+# Requires: SSH access to the Pi (key or password) as a user who can sudo. Asks
+# for that user's sudo password once, unless the image is key-only. Build the
 # artifacts first with build.sh's kernel stage (work/cache/kernel-out/).
 #
 # Env: SSH_OPTS (extra ssh/scp flags, e.g. '-i ~/.ssh/pantry').
@@ -57,23 +57,21 @@ log "release: $KREL"
 # `set -u` on macOS's bash 3.2.
 ssh_pi() { ssh ${SSH_FLAGS[@]+"${SSH_FLAGS[@]}"} "$TARGET" "$@"; }
 
-# 1. Kernel image → /tmp, then sudo-install into /boot/firmware.
-log "copying kernel-pantry.img to the Pi"
-scp ${SSH_FLAGS[@]+"${SSH_FLAGS[@]}"} "$OUT_DIR/kernel-pantry.img" "$TARGET:/tmp/kernel-pantry.img"
-ssh_pi "sudo install -m 0644 /tmp/kernel-pantry.img /boot/firmware/kernel-pantry.img && rm -f /tmp/kernel-pantry.img"
-
-# 2. Modules → /lib/modules/<rel>/ via tar over ssh (root extract = correct owner).
-log "streaming modules to /lib/modules/$KREL"
-tar -C "$OUT_DIR/kmod/lib/modules" -cf - "$KREL" | ssh_pi "sudo tar -C /lib/modules -xpf -"
-
-# 3. Refresh module dep files on the device.
-log "running depmod $KREL on the Pi"
-ssh_pi "sudo depmod '$KREL'" || echo "warning: depmod returned non-zero (continuing)"
-
-# 4. config.txt: back up once, then select the custom kernel + auto_initramfs=0.
-log "updating /boot/firmware/config.txt (backup → config.txt.bak)"
-ssh_pi "sudo sh -s" <<'REMOTE'
+# 1. Upload everything as the login user, into a private directory in its home.
+log "copying the kernel and modules to the Pi"
+STAGE="$(ssh_pi 'mktemp -d "$HOME/pantry-kernel.XXXXXX"')"
+[ -n "$STAGE" ] || die "could not create a staging directory on the Pi"
+scp ${SSH_FLAGS[@]+"${SSH_FLAGS[@]}"} "$OUT_DIR/kernel-pantry.img" "$TARGET:$STAGE/"
+tar -C "$OUT_DIR/kmod/lib/modules" -cf - "$KREL" | ssh_pi "cat > '$STAGE/modules.tar'"
+ssh_pi "cat > '$STAGE/install.sh'" <<'REMOTE'
 set -e
+STAGE="$1"; KREL="$2"; REBOOT="$3"
+install -m 0644 "$STAGE/kernel-pantry.img" /boot/firmware/kernel-pantry.img
+# --no-same-owner: root-owned, whatever the build machine's user was.
+tar -C /lib/modules --no-same-owner -xpf "$STAGE/modules.tar"
+depmod "$KREL" || echo "warning: depmod returned non-zero (continuing)"
+
+# config.txt: back up once, then select the custom kernel + auto_initramfs=0.
 CFG=/boot/firmware/config.txt
 [ -f "$CFG.bak" ] || cp -a "$CFG" "$CFG.bak"
 # Drop any existing auto_initramfs line (stock Pi OS ships =1) before adding our
@@ -83,7 +81,16 @@ sed -i '/^[[:space:]]*#*[[:space:]]*auto_initramfs=/d' "$CFG"
 printf '\nauto_initramfs=0\n' >> "$CFG"
 grep -q '^kernel=kernel-pantry.img' "$CFG" || printf '\n# Pantry Host custom kernel (stock kernel.img kept as fallback)\nkernel=kernel-pantry.img\n' >> "$CFG"
 echo "config.txt now points at:"; grep -E '^(kernel|auto_initramfs)=' "$CFG"
+rm -rf "$STAGE"
+[ "$REBOOT" = 0 ] || reboot
 REMOTE
+
+# 2. Install it all in one sudo. -t gives sudo a terminal to ask for a password.
+log "installing (backs up config.txt → config.txt.bak); sudo may ask for the Pi password"
+rc=0
+ssh ${SSH_FLAGS[@]+"${SSH_FLAGS[@]}"} -t "$TARGET" "sudo sh '$STAGE/install.sh' '$STAGE' '$KREL' '$REBOOT'" || rc=$?
+# 255 is ssh losing the connection, which the reboot can cause.
+[ "$rc" = 0 ] || { [ "$rc" = 255 ] && [ "$REBOOT" = 1 ]; } || die "install failed on the Pi (exit $rc); files left in $STAGE"
 
 cat <<EOF
 
@@ -100,8 +107,3 @@ If the Pi doesn't come back, restore the stock kernel without reflashing:
 SD-mount the card elsewhere and copy the backup over config.txt:
   cp /Volumes/bootfs/config.txt.bak /Volumes/bootfs/config.txt   # macOS
 EOF
-
-if [ "$REBOOT" = 1 ]; then
-  log "rebooting $TARGET"
-  ssh_pi "sudo reboot" || true
-fi

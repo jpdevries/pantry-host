@@ -348,6 +348,7 @@ src/
 ├── ingredient_parse.rs   # qty + unit parser (mirrors parseIngredientLine)
 ├── iso_duration.rs       # PT30M → 30 minutes
 ├── anthropic.rs          # Messages API client + prompt builder
+├── privileged.rs         # root helper for WiFi + Tailscale changes on the Pi image
 ├── routes/
 │   ├── upload.rs         # POST /upload — multipart + variant kickoff
 │   ├── fetch_recipe.rs   # POST /fetch-recipe — fetch + extract + cookware

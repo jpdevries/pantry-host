@@ -31,10 +31,17 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
+
+use crate::privileged::{self, Request};
+
+/// nmcli arguments for the list [`scan`] parses.
+pub const SCAN_ARGS: [&str; 8] = [
+    "-t", "-f", "SSID,SIGNAL,SECURITY", "device", "wifi", "list", "--rescan", "auto",
+];
 
 /// Resolved `nmcli` location, captured once at boot. `None` everywhere if the
 /// binary isn't on PATH (dev machines, or an image without NetworkManager).
@@ -206,13 +213,23 @@ pub fn read_status(info: Option<&WifiInfo>, connect: &ConnectStateHandle) -> Wif
 
 /// Rescan and return a de-duplicated, signal-sorted list of visible networks.
 /// Synchronous + blocking; wrap in `spawn_blocking` from async contexts.
+///
+/// Through the root helper when there is one: NetworkManager refuses a rescan
+/// from a service user, and without one a connected device lists little more
+/// than the network it's already on.
 pub fn scan(info: &WifiInfo) -> anyhow::Result<Vec<WifiNetwork>> {
-    let out = run_lines(
-        &info.path,
-        &[
-            "-t", "-f", "SSID,SIGNAL,SECURITY", "device", "wifi", "list", "--rescan", "auto",
-        ],
-    )?;
+    let out = match privileged::socket() {
+        Some(socket) => {
+            let mut out = String::new();
+            privileged::call(&socket, &Request::WifiScan, |line| {
+                out.push_str(&line);
+                out.push('\n');
+            })
+            .map_err(anyhow::Error::msg)?;
+            out
+        }
+        None => run_lines(&info.path, &SCAN_ARGS)?,
+    };
     let mut best: BTreeMap<String, WifiNetwork> = BTreeMap::new();
     for line in out.lines() {
         if line.is_empty() {
@@ -253,14 +270,47 @@ pub fn scan(info: &WifiInfo) -> anyhow::Result<Vec<WifiNetwork>> {
     Ok(nets)
 }
 
-/// Spawn `nmcli device wifi connect` in the background. Returns immediately;
-/// the result lands in `connect`. Idempotent: a no-op if a connect is already
-/// in flight.
+/// Join `ssid` and save it, using `nmcli` to run nmcli with the given arguments.
+/// Needs root, so it's called from the helper, or with a `sudo` wrapper.
 ///
-/// Runs through `sudo -n`: nmcli writes a *system* connection, which polkit
-/// denies for the unprivileged service user without an active login session —
-/// the same reason `tailscale::start_connect` shells `sudo systemctl`. `pi`
-/// has NOPASSWD sudo on the Pi image; in dev (`-n`, no rule) it fails fast.
+/// The profile gets an explicit, owned name (`pantry-<ssid>`) so the cleanup
+/// after a failure deletes *exactly* the profile this attempt created: never a
+/// saved `<ssid>` profile the user made, and never missing the name-suffixed
+/// (`<ssid> 1`) one nmcli would create on a collision. Mirrors the captive
+/// portal's `pantry-<ssid>` namespacing.
+pub fn join_network(
+    ssid: &str,
+    psk: &str,
+    mut nmcli: impl FnMut(&[&str]) -> std::io::Result<Output>,
+) -> Result<(), String> {
+    let profile = format!("pantry-{ssid}");
+    let mut args = vec![
+        "--wait", "45", "device", "wifi", "connect", ssid, "name", &profile,
+    ];
+    if !psk.is_empty() {
+        args.extend(["password", psk]);
+    }
+    let out = nmcli(&args).map_err(|e| format!("failed to run nmcli: {e}"))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    // A half-saved profile with a bad password would autoconnect, and strand
+    // the device on the next boot.
+    let _ = nmcli(&["connection", "delete", "id", &profile]);
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    Err(if stderr.is_empty() {
+        format!("Could not connect to {ssid}")
+    } else {
+        stderr
+    })
+}
+
+/// Join a network in the background. Returns immediately; the result lands in
+/// `connect`. Idempotent: a no-op if a connect is already in flight.
+///
+/// nmcli writes a *system* connection, which polkit denies to a service user,
+/// so this goes through the root helper (see [`crate::privileged`]). Installs
+/// without one use `sudo -n`, which fails fast where no NOPASSWD rule exists.
 pub fn start_connect(info: &WifiInfo, connect: &ConnectStateHandle, ssid: &str, psk: &str) {
     {
         let mut guard = connect.lock().expect("wifi connect mutex poisoned");
@@ -273,61 +323,41 @@ pub fn start_connect(info: &WifiInfo, connect: &ConnectStateHandle, ssid: &str, 
         guard.error = None;
     }
 
-    let nmcli = info.path.to_string_lossy().into_owned();
+    let nmcli = info.path.clone();
     let ssid = ssid.to_string();
     let psk = psk.to_string();
     let connect = Arc::clone(connect);
 
     std::thread::spawn(move || {
-        // Connect under an explicit, owned profile name (`pantry-<ssid>`) so the
-        // failure cleanup deletes *exactly* the profile this attempt created —
-        // never a pre-existing user-saved `<ssid>` profile, and never missing a
-        // name-suffixed (`<ssid> 1`) profile nmcli would create on a collision.
-        // Mirrors the captive portal's `pantry-<ssid>` namespacing.
-        let profile = format!("pantry-{ssid}");
-        let mut args: Vec<&str> = vec![
-            "-n", &nmcli, "--wait", "45", "device", "wifi", "connect", &ssid, "name", &profile,
-        ];
-        if !psk.is_empty() {
-            args.push("password");
-            args.push(&psk);
-        }
-        let out = Command::new("sudo")
-            .args(&args)
-            .stdin(Stdio::null())
-            .output();
+        let result = match privileged::socket() {
+            Some(socket) => {
+                let request = Request::WifiConnect {
+                    ssid: ssid.clone(),
+                    psk,
+                };
+                privileged::call(&socket, &request, |_| ()).map(|_| ())
+            }
+            None => join_network(&ssid, &psk, |args| {
+                Command::new("sudo")
+                    .arg("-n")
+                    .arg(&nmcli)
+                    .args(args)
+                    .stdin(Stdio::null())
+                    .output()
+            }),
+        };
 
         let mut guard = connect.lock().expect("wifi connect mutex poisoned");
         guard.in_flight = false;
-        match out {
-            Ok(o) if o.status.success() => {
+        match result {
+            Ok(()) => {
                 tracing::info!("nmcli connected to {ssid}");
                 guard.last_message = Some(format!("Connected to {ssid}."));
                 guard.error = None;
             }
-            Ok(o) => {
-                let stderr = String::from_utf8_lossy(&o.stderr).trim().to_string();
-                let msg = if stderr.is_empty() {
-                    format!("Could not connect to {ssid}")
-                } else {
-                    stderr
-                };
+            Err(msg) => {
                 tracing::warn!("nmcli connect to {ssid} failed: {msg}");
                 guard.error = Some(msg);
-                // Delete the half-saved profile: a bad-PSK autoconnect entry
-                // would otherwise strand the device on the next boot. We delete
-                // the owned `pantry-<ssid>` name we passed above, so this is
-                // deterministic and can't clobber a user's own saved network.
-                let _ = Command::new("sudo")
-                    .args(["-n", &nmcli, "connection", "delete", &profile])
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status();
-            }
-            Err(e) => {
-                tracing::warn!("nmcli connect spawn failed: {e}");
-                guard.error = Some(format!("failed to run nmcli: {e}"));
             }
         }
     });

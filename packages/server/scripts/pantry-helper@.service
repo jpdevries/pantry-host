@@ -1,0 +1,19 @@
+[Unit]
+Description=Pantry Host privileged helper (WiFi and Tailscale changes)
+Documentation=https://github.com/jpdevries/pantry-host/blob/main/packages/image/README.md
+CollectMode=inactive-or-failed
+
+[Service]
+# Runs as root and reads one request, sent by a server that may be compromised.
+# What it accepts is in packages/server/src/privileged.rs. The binary must stay
+# root-owned, in a directory only root can write to.
+ExecStart=/usr/local/lib/pantry-host/pantry-server --privileged-helper
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+# A Tailscale login waits for a person. Give up on an abandoned one.
+RuntimeMaxSec=1h
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes

@@ -26,6 +26,7 @@ mod installer;
 mod iso_duration;
 mod models;
 mod pantry_decrement;
+mod privileged;
 mod routes;
 mod scrape;
 mod tailscale;
@@ -68,8 +69,17 @@ pub struct AppState {
     pub graphql_port: u16,
 }
 
+fn main() -> anyhow::Result<()> {
+    // As root, on the Pi image only. Before the async runtime, the database and
+    // everything else the server needs, so none of it runs with privileges.
+    if std::env::args().nth(1).as_deref() == Some(privileged::HELPER_FLAG) {
+        return privileged::run_helper();
+    }
+    serve()
+}
+
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn serve() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()

@@ -15,6 +15,10 @@ export default function Wifi() {
   const [busy, setBusy] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Read out by the status region below. Set only by something the user did
+  // (a scan, a connect), so landing on the step announces nothing.
+  const [announcement, setAnnouncement] = useState('');
+
   // Initial fetch, then keep polling only while a connect is mid-flight.
   // Changing networks over the same WiFi link can drop this very page, so the
   // terminal transition may not always arrive — the poll is best-effort.
@@ -44,6 +48,7 @@ export default function Wifi() {
       .getWifiStatus()
       .then((s) => {
         setState(s);
+        setAnnouncement(describe(s));
         if (s.state === 'connecting') setTimeout(pollOnce, POLL_INTERVAL_MS);
       })
       .catch(() => {
@@ -57,6 +62,9 @@ export default function Wifi() {
     try {
       const res = await api.scanWifi();
       setNetworks(res.networks);
+      setAnnouncement(
+        res.networks.length === 1 ? '1 network found.' : `${res.networks.length} networks found.`,
+      );
       // Keep the dropdown selection valid: if the prior pick vanished (or none
       // was chosen yet), default to the strongest network.
       setSelected((cur) =>
@@ -81,6 +89,7 @@ export default function Wifi() {
     try {
       const s = await api.connectWifi(ssid, psk);
       setState(s);
+      setAnnouncement(describe(s));
       setPsk('');
       pollOnce();
     } catch (err) {
@@ -241,13 +250,31 @@ export default function Wifi() {
         </Panel>
       )}
 
-      {error && (
-        <p role="alert" className="mt-4 text-sm text-[var(--color-danger,#dc2626)]">
-          {error}
-        </p>
-      )}
+      {/* Both live regions stay mounted: one that appears already holding its
+          text is not reliably announced. */}
+      <p role="alert" className="mt-4 text-sm text-[var(--color-danger,#dc2626)]">
+        {error}
+      </p>
+      <p role="status" className="sr-only">
+        {announcement}
+      </p>
     </WizardShell>
   );
+}
+
+function describe(s: WifiState): string {
+  switch (s.state) {
+    case 'connecting':
+      return `Connecting to ${s.ssid}…`;
+    case 'connected':
+      return `Connected to ${s.ssid}.`;
+    case 'failed':
+      return `Couldn't join ${s.ssid ?? 'the network'}. ${s.reason}`;
+    case 'disconnected':
+      return 'Not connected to WiFi.';
+    case 'unavailable':
+      return 'WiFi is managed outside the app on this device.';
+  }
 }
 
 function Panel({

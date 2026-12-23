@@ -207,8 +207,8 @@ The first time you load the SPA, the in-app installer flow steps through
 Tailscale auth and any other one-time configuration. Because `tailscaled` is
 deferred off boot, the server first runs `sudo systemctl start tailscaled`
 (pi's NOPASSWD sudo authorizes it), then invokes
-`tailscale up --operator=$USERNAME` — the control socket is world-rw, so the
-unprivileged `up` drives the just-started daemon directly. Once auth succeeds
+`sudo tailscale set --operator=$USERNAME` (the daemon refuses an unprivileged
+`up` until that's set) and `tailscale up --operator=$USERNAME`. Once auth succeeds
 the server runs `sudo systemctl enable tailscaled` so the tunnel restores on
 every later boot, and the user can run `tailscale status`, `tailscale logout`,
 etc. without `sudo`.

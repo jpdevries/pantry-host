@@ -1,4 +1,4 @@
-import { Barcode, ClipboardText, FileArrowUp, Sparkle, Leaf, Palette, ShieldCheck, Heartbeat, ListChecks } from '@phosphor-icons/react';
+import { Barcode, ClipboardText, CookingPot, FileArrowUp, Sparkle, Leaf, Palette, ShieldCheck, Heartbeat, ListChecks } from '@phosphor-icons/react';
 
 const features = [
   {
@@ -15,6 +15,11 @@ const features = [
     title: 'Pantry Review',
     description: 'Flags pantry rows that look expired, expiring, stale, duplicated, or out of stock. Dates are estimated from category and stock-in date unless you set one, and yours always wins.',
     icon: ListChecks,
+  },
+  {
+    title: 'Ingredients on hand',
+    description: 'One checkbox narrows your recipes to the ones your pantry already covers, with all or most ingredients on\u00a0hand. Recipes with everything on hand come\u00a0first.',
+    icon: CookingPot,
   },
   {
     title: 'Grocery list',
@@ -49,7 +54,8 @@ const features = [
 ];
 // Offline-first is intentionally absent from this grid — covered
 // implicitly by the "Three ways to run it" tiers (browser PWA + self-host)
-// and by the SelfHost section. Nine cards fill a clean 3×3 at desktop width.
+// and by the SelfHost section. Ten cards: five even rows at two columns, and
+// one card alone on the last row at desktop width until two more make it 4×3.
 
 export default function Features() {
   return (

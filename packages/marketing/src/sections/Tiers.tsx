@@ -28,7 +28,7 @@ const tiers = [
     audience: 'Browser',
     description:
       <>Run Pantry&nbsp;Host entirely in your browser. No server, no install. Your data lives in your browser via SQLite and <abbr title="Origin Private File System">OPFS</abbr>.</>,
-    features: ['Works offline', 'Zero setup', 'Photo storage', 'Pantry Review for expired, duplicate, and out-of-stock rows', 'Open any at:// recipe URL', 'AI recipe adaptations, imports, and conversational pantry management*'],
+    features: ['Works offline', 'Zero setup', 'Photo storage', 'Pantry Review for expired, duplicate, and out-of-stock rows', 'Filter recipes to what you can make\u00a0now', 'Open any at:// recipe URL', 'AI recipe adaptations, imports, and conversational pantry management*'],
     footnote: '*With Claude in\u00a0Chrome',
     cta: { label: 'Open in browser', href: 'https://my.pantryhost.app/recipes/import#stage' },
     icon: IconBrowser,
@@ -39,7 +39,7 @@ const tiers = [
     audience: 'Self-hosted',
     description:
       <>Run on a Mac&nbsp;Mini or Raspberry&nbsp;Pi at home. Everyone in the household sees the same pantry, recipes, and grocery&nbsp;list &mdash; synced across every phone, tablet, and laptop on your&nbsp;network. Connect your favorite AI&nbsp;assistant via <abbr title="Model Context Protocol">MCP</abbr>.</>,
-    features: ['Sync across every device at home', 'Shared grocery list for the household', 'Pantry Review for the shared pantry', 'MCP server for AI integrations', 'AI recipe adaptations*'],
+    features: ['Sync across every device at home', 'Shared grocery list for the household', 'Pantry Review for the shared pantry', 'Filter recipes to what you can make\u00a0now', 'MCP server for AI integrations', 'AI recipe adaptations*'],
     footnote: '*With your own AI assistant',
     cta: { label: 'View setup guide', href: 'https://github.com/jpdevries/pantry-host?tab=readme-ov-file#local-hosting', target: '_ph_self-hosted' },
     icon: IconServer,

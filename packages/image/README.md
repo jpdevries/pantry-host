@@ -42,7 +42,11 @@ The one thing you *must* set is a way in — `USER_PASSWORD` and/or
 Leave `WIFI_SSID`/`WIFI_PSK` blank to ship the first-boot captive portal
 instead of baking a network in (see [First boot](#first-boot)). `HOSTNAME`
 defaults to `pantry` (reachable at `pantry.local` over mDNS); `USERNAME`
-defaults to `pi` because the bundled systemd unit is pinned to that user.
+(default `pi`) is the account you log in with. The server runs as a different
+one, see [Who can do what](#who-can-do-what).
+
+Pick a real `USER_PASSWORD`. The example file's `raspberry` is the first guess
+anyone would make, and whoever logs in with it can use `sudo`.
 
 On a Mac, `./build.sh --wifi-from-keychain "Network Name"` saves that network
 the same way `SEED_WIFI_SSID` does, but reads its password from Keychain, so it
@@ -182,7 +186,8 @@ Once WiFi is up (either mode):
    listens on port `80` (standard HTTP) and serves both the GraphQL API and
    the embedded Rex SPA; the systemd drop-in
    (`pantry-server.service.d/pi-image.conf`) grants `CAP_NET_BIND_SERVICE`
-   so it binds port 80 without running as root. `tailscaled` does **not**
+   so it binds port 80 without running as root. It runs as its own locked-down
+   user (see [Who can do what](#who-can-do-what)). `tailscaled` does **not**
    start at boot — it's deferred until the installer's Tailscale step needs
    it (see **Boot-time tuning** below).
 4. SSH comes up (the `/boot/firmware/ssh` marker plus an explicit
@@ -214,29 +219,91 @@ open http://pantry.local
 
 The first time you load the SPA, the in-app installer flow steps through
 Tailscale auth and any other one-time configuration. Because `tailscaled` is
-deferred off boot, the server first runs `sudo systemctl start tailscaled`
-(pi's NOPASSWD sudo authorizes it), then invokes
-`sudo tailscale set --operator=$USERNAME` (the daemon refuses an unprivileged
-`up` until that's set) and `tailscale up --operator=$USERNAME`. Once auth succeeds
-the server runs `sudo systemctl enable tailscaled` so the tunnel restores on
-every later boot, and the user can run `tailscale status`, `tailscale logout`,
-etc. without `sudo`.
+deferred off boot, the server asks its privileged helper to start `tailscaled`,
+run `tailscale up`, and enable `tailscaled` once auth succeeds, so the tunnel
+restores on every later boot. `tailscale status` works for anyone on the Pi;
+changing things (`tailscale logout`, `tailscale set`) takes `sudo`.
+
+## Who can do what
+
+These images go to other people, so a bug in the server shouldn't hand someone
+the whole device. There are three accounts:
+
+| Account | What it is | Root? |
+|---|---|---|
+| `pantry-server` | Runs the server. No password, no login, no extra groups. Can write only to `/var/lib/pantry-host`. | No. It has no `sudo` rights, and `NoNewPrivileges` stops `sudo` and every other setuid program from working for it. |
+| `pi` (or your `USERNAME`) | The person who logs in over SSH. | With `sudo` and their password. |
+| `root` | Runs the helper below, the captive portal and the status LED, all from `/usr/local/lib/pantry-host`, which only root can write to. | Yes |
+
+**Key-only images** (`USER_PASSWORD` blank) have no password for `sudo` to ask
+for, so there the login user keeps passwordless `sudo`: whoever holds the SSH
+key is root. The server gains nothing from that, since it's a different account.
+To ask for a password after all, log in and run:
+
+```bash
+sudo passwd "$USER"
+sudo rm "/etc/sudoers.d/010_$USER-nopasswd"
+```
+
+**The privileged helper.** Changing WiFi and linking Tailscale need root. For
+those the server connects to `/run/pantry-helper.sock`, which only it can open,
+and systemd starts one root process for that request
+(`pantry-server --privileged-helper`). It accepts four requests and nothing
+else: list networks, join a network, link Tailscale, and serve the app over
+HTTPS on the tailnet. The server supplies a network name and password, a device
+name or a port number. It can't supply a command, an option or a file path. The
+code is `packages/server/src/privileged.rs`, and each request is logged, without
+passwords, in `journalctl -u 'pantry-helper@*'`.
+
+A compromised server could still do what those requests do: move the Pi to
+another WiFi network, or start a Tailscale login that an attacker completes. It
+can't read saved WiFi passwords, and nothing here gives it a way to become root.
+
+**If you change this:** `NoNewPrivileges` and `CapabilityBoundingSet` in
+`pi-image.conf` break `sudo`, so don't add a `sudo` call to the server; add a
+request to the helper. Don't make `pantry-server` the Tailscale operator either:
+an operator can turn on Tailscale SSH, which is as good as root. The build stops
+if a file root runs could be changed by anyone else.
+
+## Looking after a Pi
+
+```bash
+# Back up the recipes and photos (no sudo needed)
+scp -r pi@pantry.local:/var/lib/pantry-host ./pantry-backup
+
+# Install a newer server binary (built with `npm run build:pi armv6`)
+scp packages/server/dist/pi/pantry-server-armv6 pi@pantry.local:
+ssh -t pi@pantry.local 'sudo install -m 0755 pantry-server-armv6 /usr/local/lib/pantry-host/pantry-server.new \
+  && sudo mv /usr/local/lib/pantry-host/pantry-server.new /usr/local/lib/pantry-host/pantry-server \
+  && sudo systemctl restart pantry-server'
+```
+
+**Pis flashed from an older image** keep the old layout (server in
+`~/server`, running as the login user with passwordless `sudo`), and a newer
+binary still works there. To get the new one, reflash. Copy
+`~/server/pantry.db*` and `~/app/public/uploads` off first. Afterwards, with
+`pantry-server` stopped, put them in `/var/lib/pantry-host` (the photos in
+`uploads/`) and run
+`sudo chown -R pantry-server:pantry-server /var/lib/pantry-host`.
 
 ## What's baked into the image
 
 ```
-/home/pi/server/pantry-server                 (3 MB Rust binary)
+/usr/local/lib/pantry-host/pantry-server      (Rust binary: the server, and the root helper)
 /usr/local/bin/pantry-server                  (symlink to above)
 /etc/systemd/system/pantry-server.service     (from packages/server/scripts/)
 /etc/systemd/system/pantry-server.service.d/pi-image.conf
-                                              (GRAPHQL_PORT=80, CAP_NET_BIND_SERVICE,
-                                               TAILSCALE_OPERATOR=$USERNAME)
+                                              (own user, port 80, sandboxing, data paths)
+/etc/systemd/system/pantry-helper.socket, pantry-helper@.service
+                                              (root helper for WiFi + Tailscale changes)
+/var/lib/pantry-host/                         (created on first start: pantry.db, uploads/, settings)
 /usr/sbin/tailscaled, /usr/bin/tailscale      (apt-installed Tailscale)
 /etc/hostname, /etc/hosts                     (hostname)
 # baked-WiFi path (WIFI_SSID set): direct-join, NetworkManager masked
 /etc/wpa_supplicant/wpa_supplicant-wlan0.conf (WiFi creds; wpa_supplicant@wlan0 + dhclient@)
 # captive-portal path (WIFI_SSID blank): NetworkManager left enabled
-/home/pi/server/pantry-wifi-portal.py         (captive-portal daemon — AP + sign-in page)
+/usr/local/lib/pantry-host/pantry-wifi-portal.py
+                                              (captive-portal daemon — AP + sign-in page)
 /etc/systemd/system/pantry-wifi-portal.service (oneshot, Before=pantry-server.service)
 /etc/systemd/system/pantry-server.service.d/wifi-portal.conf  (After=/Wants= the portal)
 /etc/NetworkManager/dnsmasq-shared.d/         (captive DNS dropped here at runtime)
@@ -247,7 +314,8 @@ etc. without `sudo`.
 /boot/firmware/config.txt                     (kernel=kernel-pantry.img, auto_initramfs=0, headless)
 /etc/modprobe.d/pantry-headless.conf          (blacklist audio/camera/v4l2/drm)
 /boot/firmware/overlays/pantry-status-led.dtbo (RGB status LED as kernel gpio-leds; optional)
-/home/pi/server/pantry-status-led.py          (status-LED daemon — ready/error/shutdown + power button)
+/usr/local/lib/pantry-host/pantry-status-led.py
+                                              (status-LED daemon — ready/error/shutdown + power button)
 /etc/systemd/system/pantry-status-led.service (from hardware/; dtoverlay=pantry-status-led in config.txt)
 ```
 
@@ -416,6 +484,9 @@ a load-bearing symbol didn't land as built-in.
   hasn't connected within two minutes of boot — `nmcli connection show` to
   inspect; delete the saved profile to force the portal back.
 - **pantry-server log:** `journalctl -u pantry-server` (or `-f` to tail).
+- **Changing WiFi or linking Tailscale fails in the app:** `systemctl status
+  pantry-helper.socket` should say `active (listening)`. Each request logs to
+  `journalctl -u 'pantry-helper@*'`.
 - **`docker run` returns "operation not permitted":** Docker Desktop on
   macOS needs the *Allow privileged containers* setting (Settings →
   Advanced) toggled on. Linux engines need to run `build.sh` as a user in

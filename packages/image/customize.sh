@@ -51,6 +51,17 @@ die()  { echo "[customize] error: $*" >&2; exit 1; }
 : "${SEED_WIFI_SSID:=}"
 : "${SEED_WIFI_PSK:=}"
 
+# The account pantry-server runs as. Never the login user: that one can become
+# root, and the server must not be able to.
+SERVICE_USER="pantry-server"
+# Everything the image runs as root, and the server binary. Root-owned, so no
+# other account can change what root executes.
+LIB_DIR="/usr/local/lib/pantry-host"
+# The only place the server can write: database, uploads, settings, caches.
+STATE_DIR="/var/lib/pantry-host"
+
+[ "$USERNAME" != "$SERVICE_USER" ] || die "USERNAME can't be '$SERVICE_USER': the server runs as that account"
+
 if [ -z "$USER_PASSWORD" ] && [ -z "$SSH_AUTHORIZED_KEYS" ]; then
   die "set USER_PASSWORD or SSH_AUTHORIZED_KEYS in .env.image — otherwise the Pi has no way in"
 fi
@@ -132,56 +143,68 @@ if [ -n "${KERNEL_DIR:-}" ] && [ -f "$KERNEL_DIR/kernel-pantry.img" ]; then
 fi
 
 # Drop the pantry-server binary into place ----------------------------------
-# The systemd unit (packages/server/scripts/pantry-server.service) expects
-# the binary at /home/pi/server/pantry-server with WorkingDirectory there
-# too — pantry.db gets created beside it.
+# Not in anyone's home directory: root runs this binary too, as the privileged
+# helper, so nobody but root may be able to replace it.
 log "installing pantry-server binary"
-mkdir -p "$MOUNT_ROOT/home/$USERNAME/server"
-install -m 0755 "$BINARY_PATH" "$MOUNT_ROOT/home/$USERNAME/server/pantry-server"
+install -d -m 0755 "$MOUNT_ROOT$LIB_DIR"
+install -m 0755 "$BINARY_PATH" "$MOUNT_ROOT$LIB_DIR/pantry-server"
 if [ -n "${BINARY_SHA256:-}" ]; then
-  echo "$BINARY_SHA256  $MOUNT_ROOT/home/$USERNAME/server/pantry-server" | sha256sum -c --quiet - \
+  echo "$BINARY_SHA256  $MOUNT_ROOT$LIB_DIR/pantry-server" | sha256sum -c --quiet - \
     || die "pantry-server was corrupted on its way into the image"
 fi
 # Also drop a symlink in /usr/local/bin/ so the binary is on PATH for SSH
 # debugging sessions.
-ln -sf "/home/$USERNAME/server/pantry-server" "$MOUNT_ROOT/usr/local/bin/pantry-server"
+ln -sf "$LIB_DIR/pantry-server" "$MOUNT_ROOT/usr/local/bin/pantry-server"
 
-# Systemd unit ---------------------------------------------------------------
-# Reuse the existing unit from packages/server/scripts/, dropping a tiny
-# override so TAILSCALE_OPERATOR matches whichever USERNAME the user picked
-# in .env.image (defaults to `pi`, matching the unit's User= field).
-log "installing pantry-server.service"
+# Systemd units --------------------------------------------------------------
+# The base unit is written for a Pi set up by hand (User=pi, /home/pi/server,
+# sudo). This drop-in replaces all of that: a locked-down service account, and a
+# root helper behind a socket for the few things that need root.
+log "installing pantry-server.service + privileged helper"
 install -m 0644 "$SERVER_DIR/scripts/pantry-server.service" \
-  "$MOUNT_ROOT/etc/systemd/system/pantry-server.service"
+  "$SERVER_DIR/scripts/pantry-helper.socket" \
+  "$SERVER_DIR/scripts/pantry-helper@.service" \
+  "$MOUNT_ROOT/etc/systemd/system/"
 mkdir -p "$MOUNT_ROOT/etc/systemd/system/pantry-server.service.d"
 cat > "$MOUNT_ROOT/etc/systemd/system/pantry-server.service.d/pi-image.conf" <<DROPIN
-[Service]
-# The base unit at packages/server/scripts/pantry-server.service hardcodes
-# User=pi, WorkingDirectory=/home/pi/server, and ExecStart=/home/pi/server/
-# pantry-server. When the .env.image picks a different USERNAME, every one
-# of those paths needs to follow — otherwise systemd fails CHDIR (and
-# can't even reach ExecStart) because /home/pi is jw-unreadable. The empty
-# ExecStart= before the new one is systemd's required incantation to
-# *replace* rather than append the command.
-User=$USERNAME
-WorkingDirectory=/home/$USERNAME/server
-ExecStart=
-ExecStart=/home/$USERNAME/server/pantry-server
-Environment=SQLITE_DB_PATH=/home/$USERNAME/server/pantry.db
+[Unit]
+Wants=pantry-helper.socket
+After=pantry-helper.socket
 
-Environment=TAILSCALE_OPERATOR=$USERNAME
+[Service]
+User=$SERVICE_USER
+Group=$SERVICE_USER
+# systemd creates $STATE_DIR for the service user on first start. Group
+# read access lets the login user copy the database off without sudo.
+StateDirectory=pantry-host
+StateDirectoryMode=0750
+UMask=0027
+WorkingDirectory=$STATE_DIR
+# The empty ExecStart= replaces the base unit's command instead of adding one.
+ExecStart=
+ExecStart=$LIB_DIR/pantry-server
+Environment=SQLITE_DB_PATH=$STATE_DIR/pantry.db
+Environment=UPLOADS_DIR=$STATE_DIR/uploads
+Environment=PANTRY_HELPER_SOCKET=/run/pantry-helper.sock
+
 # Bind the server to the standard HTTP port so users hit http://pantry.local
-# (no :4001 suffix) once the Pi is on the LAN. Granting
-# CAP_NET_BIND_SERVICE lets pantry-server bind to privileged ports without
-# running as root.
-#
-# Do NOT add NoNewPrivileges= or CapabilityBoundingSet= here: either one breaks
-# sudo for everything pantry-server spawns, and the installer relies on it to
-# switch WiFi networks (src/wifi.rs) and to start + enable the deferred
-# tailscaled (src/tailscale.rs).
+# (no :4001 suffix) once the Pi is on the LAN. That one capability is the only
+# privilege it has.
 Environment=GRAPHQL_PORT=80
 AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+
+# These work only because the server never calls sudo on this image: root work
+# goes through the helper (src/privileged.rs). NoNewPrivileges= and
+# CapabilityBoundingSet= both break sudo, so take them out before reintroducing it.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
 DROPIN
+mkdir -p "$MOUNT_ROOT/etc/systemd/system/sockets.target.wants"
+ln -sf /etc/systemd/system/pantry-helper.socket \
+  "$MOUNT_ROOT/etc/systemd/system/sockets.target.wants/pantry-helper.socket"
 # Enable at next boot. We can't run `systemctl enable` against the offline
 # rootfs without a working dbus; create the wants-symlink by hand instead.
 mkdir -p "$MOUNT_ROOT/etc/systemd/system/multi-user.target.wants"
@@ -216,13 +239,9 @@ if [ -n "${HARDWARE_DIR:-}" ] && [ -f "$HARDWARE_DIR/pantry-status-led.dts" ]; t
     if [ -f "$CFG" ] && ! grep -q '^dtoverlay=pantry-status-led' "$CFG"; then
       printf '\n# Pantry status LED (kernel-driven blink on boot)\ndtoverlay=pantry-status-led\n' >> "$CFG"
     fi
-    # Daemon lives beside pantry-server; the chown -R 1000:1000 at the end of
-    # this script fixes its ownership along with the rest of /home/$USERNAME.
     install -m 0755 "$HARDWARE_DIR/pantry-status-led.py" \
-      "$MOUNT_ROOT/home/$USERNAME/server/pantry-status-led.py"
+      "$MOUNT_ROOT$LIB_DIR/pantry-status-led.py"
     install -m 0644 "$HARDWARE_DIR/pantry-status-led.service" \
-      "$MOUNT_ROOT/etc/systemd/system/pantry-status-led.service"
-    sed -i "s|/home/pi/|/home/$USERNAME/|g" \
       "$MOUNT_ROOT/etc/systemd/system/pantry-status-led.service"
     ln -sf /etc/systemd/system/pantry-status-led.service \
       "$MOUNT_ROOT/etc/systemd/system/multi-user.target.wants/pantry-status-led.service"
@@ -256,13 +275,12 @@ rm -f "$MOUNT_ROOT/tmp/tailscale.deb"
 # and it sits on the multi-user.target critical chain: it delays boot
 # completion and steals the single ARMv6 core in the exact window the user
 # first loads the SPA. So we defer it. The in-app installer's Tailscale step
-# starts it on demand — pantry-server runs `sudo systemctl start tailscaled`
-# before `tailscale up`, then `sudo systemctl enable tailscaled` once auth
-# succeeds, so a configured node restores its tunnel on every later boot but a
-# fresh image never pays the cost. pi's NOPASSWD sudo (configured below)
-# authorizes both. tailscaled only takes `tailscale up` from root or its
-# configured operator, so the server also runs `sudo tailscale set --operator`
-# right after starting it.
+# starts it on demand: pantry-server asks the privileged helper, which starts
+# tailscaled, runs `tailscale up`, and enables tailscaled once auth succeeds, so
+# a configured node restores its tunnel on every later boot but a fresh image
+# never pays the cost. The helper runs `tailscale up` as root and names no
+# operator: an operator can relink the device to a tailnet of their own and turn
+# on Tailscale SSH, which is as good as root.
 # Strip whatever enablement the deb's postinst created.
 chroot "$MOUNT_ROOT" /bin/bash -c "systemctl disable tailscaled.service" 2>/dev/null || true
 rm -f "$MOUNT_ROOT/etc/systemd/system/multi-user.target.wants/tailscaled.service"
@@ -317,13 +335,21 @@ fi
 # setup" state that triggers the interactive username/password dialog
 # (userconfig.service — disabled further below). We finish the account here,
 # offline, so the image boots fully configured with no console prompt: set the
-# password hash, group memberships, passwordless sudo (the installer-ui's
-# `tailscale up` needs it), and any SSH keys. Runs in the chroot so the writes
-# land in the image's own user/group databases. `set -euo pipefail` aborts the
-# build if any of this fails, so a broken account never ships.
+# password hash, group memberships, sudo rights, and any SSH keys. Runs in the
+# chroot so the writes land in the image's own user/group databases.
+# `set -euo pipefail` aborts the build if any of this fails, so a broken account
+# never ships.
+#
+# Sudo: the login user administers the Pi through the sudo group, which asks for
+# their password. Pi OS ships a passwordless rule for `pi`; that goes, whoever
+# the login user is. A key-only account has no password to ask for, so it keeps
+# a passwordless rule. That's safe for the server's part, because the server
+# runs as $SERVICE_USER, which has no sudo rights, no login, and no way into the
+# login user's account.
 log "configuring user '$USERNAME' offline (prebaked)"
 chroot "$MOUNT_ROOT" /usr/bin/env \
   PH_USER="$USERNAME" PH_HASH="$USER_PASSWORD_HASH" PH_KEYS="$SSH_AUTHORIZED_KEYS" \
+  PH_SERVICE_USER="$SERVICE_USER" PH_STATE_DIR="$STATE_DIR" \
   /bin/bash -euc '
     if ! id "$PH_USER" >/dev/null 2>&1; then
       useradd -m -s /bin/bash "$PH_USER"
@@ -331,11 +357,21 @@ chroot "$MOUNT_ROOT" /usr/bin/env \
     for g in adm dialout cdrom sudo audio video plugdev games users input render netdev gpio i2c spi; do
       usermod -aG "$g" "$PH_USER" 2>/dev/null || true
     done
+    useradd --system --user-group --no-create-home --home-dir "$PH_STATE_DIR" \
+      --shell /usr/sbin/nologin "$PH_SERVICE_USER"
+    usermod -aG "$PH_SERVICE_USER" "$PH_USER"
+
+    rm -f /etc/sudoers.d/010_pi-nopasswd
     if [ -n "$PH_HASH" ]; then
       printf "%s:%s\n" "$PH_USER" "$PH_HASH" | chpasswd -e
+    else
+      printf "%s ALL=(ALL) NOPASSWD: ALL\n" "$PH_USER" > "/etc/sudoers.d/010_${PH_USER}-nopasswd"
+      chmod 0440 "/etc/sudoers.d/010_${PH_USER}-nopasswd"
     fi
-    printf "%s ALL=(ALL) NOPASSWD: ALL\n" "$PH_USER" > "/etc/sudoers.d/010_${PH_USER}-nopasswd"
-    chmod 0440 "/etc/sudoers.d/010_${PH_USER}-nopasswd"
+    visudo -c >/dev/null
+    # Losing the sudo group would leave nobody able to administer the Pi.
+    id -nG "$PH_USER" | grep -qw sudo
+    [ "$(id -nG "$PH_SERVICE_USER")" = "$PH_SERVICE_USER" ]
     if [ -n "$PH_KEYS" ]; then
       install -d -m 700 -o "$PH_USER" -g "$PH_USER" "/home/$PH_USER/.ssh"
       printf "%s\n" "$PH_KEYS" > "/home/$PH_USER/.ssh/authorized_keys"
@@ -774,15 +810,9 @@ fi
 if [ -z "$WIFI_SSID" ] && [ -n "${PORTAL_DIR:-}" ] && [ -f "$PORTAL_DIR/pantry-wifi-portal.py" ]; then
   log "installing captive-portal WiFi setup (no baked credentials)"
 
-  # Daemon lives beside pantry-server; the chown -R 1000:1000 at the end of this
-  # script fixes its ownership with the rest of /home/$USERNAME. It runs as root
-  # via its unit regardless of file ownership.
   install -m 0755 "$PORTAL_DIR/pantry-wifi-portal.py" \
-    "$MOUNT_ROOT/home/$USERNAME/server/pantry-wifi-portal.py"
+    "$MOUNT_ROOT$LIB_DIR/pantry-wifi-portal.py"
   install -m 0644 "$PORTAL_DIR/pantry-wifi-portal.service" \
-    "$MOUNT_ROOT/etc/systemd/system/pantry-wifi-portal.service"
-  # The unit is written for `pi`; follow whichever USERNAME the build picked.
-  sed -i "s|/home/pi/|/home/$USERNAME/|g" \
     "$MOUNT_ROOT/etc/systemd/system/pantry-wifi-portal.service"
   ln -sf /etc/systemd/system/pantry-wifi-portal.service \
     "$MOUNT_ROOT/etc/systemd/system/multi-user.target.wants/pantry-wifi-portal.service"
@@ -873,12 +903,9 @@ else
   warn "regenerate_ssh_host_keys script not found — SSH keygen left at Pi OS default"
 fi
 
-# Make sure the prebaked user owns its home + server dir. The binary and
-# server dir were dropped in as root before the user was created (we needed
-# the path before useradd ran), so the tree is root-owned and the chown
-# can't go through the chroot anymore (qemu + /proc + /dev are unmounted
-# at this point). Look up whatever UID/GID `useradd` actually assigned by
-# reading the image's /etc/passwd, then chown by number from the host.
+# Make sure the prebaked user owns its home. Look up whatever UID/GID `useradd`
+# actually assigned by reading the image's /etc/passwd, then chown by number,
+# since the chroot is torn down by now.
 #
 # Bookworm Lite ships `pi` already at UID 1000; when USERNAME != "pi" the
 # new account lands at 1001+. A hardcoded `1000:1000` here would give the
@@ -890,6 +917,19 @@ USER_GID="$(awk -F: -v u="$USERNAME" '$1==u{print $4; exit}' "$MOUNT_ROOT/etc/pa
   || die "couldn't find UID/GID for '$USERNAME' in $MOUNT_ROOT/etc/passwd"
 log "chowning /home/$USERNAME to $USER_UID:$USER_GID"
 chown -R "$USER_UID:$USER_GID" "$MOUNT_ROOT/home/$USERNAME"
+
+# Nothing root runs may be writable by anyone else, or that account is root too.
+# Check the finished image, so a later change to this script can't undo it.
+log "checking that only root can change what root runs"
+LOOSE="$(find "$MOUNT_ROOT$LIB_DIR" "$MOUNT_ROOT/usr/local" "$MOUNT_ROOT/usr/local/lib" \
+  "$MOUNT_ROOT/etc/systemd/system" "$MOUNT_ROOT/etc/sudoers.d" -maxdepth 1 \
+  ! -type l \( ! -uid 0 -o -perm /022 \))"
+[ -z "$LOOSE" ] || die "not root-owned, or writable by others: $LOOSE"
+# (pantry-server.service itself still names /home/pi; pi-image.conf overrides it.)
+if grep -rlE --exclude=pantry-server.service '^Exec[A-Za-z]*=.*(/home/|/var/lib/)' \
+    "$MOUNT_ROOT/etc/systemd/system"; then
+  die "the units above run something from a directory that isn't root's"
+fi
 
 # Final sync + unmount happen in cleanup() via the EXIT trap.
 sync

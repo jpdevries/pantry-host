@@ -1,0 +1,16 @@
+[Unit]
+Description=Pantry Host privileged helper socket
+Documentation=https://github.com/jpdevries/pantry-host/blob/main/packages/image/README.md
+
+[Socket]
+ListenStream=/run/pantry-helper.sock
+# One root process per request (pantry-helper@.service), nothing left running.
+Accept=yes
+# The mode is the access check: only pantry-server's own user can connect.
+SocketUser=pantry-server
+SocketGroup=pantry-server
+SocketMode=0600
+MaxConnections=8
+
+[Install]
+WantedBy=sockets.target

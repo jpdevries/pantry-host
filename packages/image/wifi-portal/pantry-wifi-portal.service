@@ -16,7 +16,7 @@ Type=oneshot
 # The portal blocks until the device is online, by its saved network or by one
 # the user picks. No deadline on that wait.
 TimeoutStartSec=infinity
-ExecStart=/usr/bin/python3 /home/pi/server/pantry-wifi-portal.py
+ExecStart=/usr/bin/python3 /usr/local/lib/pantry-host/pantry-wifi-portal.py
 # Never compete with anything else for the single ARMv6 core.
 Nice=10
 IOSchedulingClass=idle

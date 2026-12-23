@@ -10,7 +10,7 @@ After=pantry-server.service
 [Service]
 Type=simple
 # Runs as root to write /sys/class/leds/*. It only touches sysfs + reads GPIO3.
-ExecStart=/usr/bin/python3 /home/pi/server/pantry-status-led.py
+ExecStart=/usr/bin/python3 /usr/local/lib/pantry-host/pantry-status-led.py
 Environment=STATUS_LED_PORT=80
 Environment=STATUS_LED_TIMEOUT=45
 # Power button on GPIO3: hold this long for a clean poweroff.

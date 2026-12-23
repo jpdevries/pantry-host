@@ -60,6 +60,7 @@
     "./import-utils": "./src/import-utils.ts",
     "./grocery-status": "./src/grocery-status.ts",
     "./pantry-decrement": "./src/pantry-decrement.ts",
+    "./recipe-readiness": "./src/recipe-readiness.ts",
     "./pantry-review": "./src/pantry-review.ts",
     "./relative-time": "./src/relative-time.ts",
     "./units": "./src/units.ts",

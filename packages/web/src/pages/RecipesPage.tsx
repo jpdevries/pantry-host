@@ -8,6 +8,14 @@ import { readFavorites } from '@pantry-host/shared/favorites';
 import { recipeApiIdFromSourceUrl } from '@pantry-host/shared/recipe-api';
 import PixabayImage from '@pantry-host/shared/components/PixabayImage';
 import { clearPixabayCache } from '@pantry-host/shared/pixabay';
+import {
+  RECIPE_READINESS_QUERY,
+  readinessSummary,
+  recipeReadiness,
+  splitByReadiness,
+  type RecipeReadiness,
+  type RecipeReadinessData,
+} from '@pantry-host/shared/recipe-readiness';
 
 interface Recipe {
   id: string;
@@ -225,6 +233,34 @@ export default function RecipesPage() {
     setSearchParams(next, { replace: true });
   }
 
+  // `?onhand=1` — "Ingredients on hand": only recipes whose ingredients are
+  // all or mostly in the pantry. In the URL so the choice survives a trip to
+  // a recipe and back. What it needs (every recipe's ingredient lines + the
+  // pantry) is fetched when the box is checked, not with the page.
+  const onHandOnly = searchParams.get('onhand') === '1';
+  // null = not loaded yet.
+  const [readiness, setReadiness] = useState<Map<string, RecipeReadiness> | null>(null);
+  const [readinessFailed, setReadinessFailed] = useState(false);
+  useEffect(() => { setReadiness(null); }, [kitchen]);
+  useEffect(() => {
+    if (!onHandOnly) return;
+    let stale = false;
+    setReadinessFailed(false);
+    gql<RecipeReadinessData>(RECIPE_READINESS_QUERY, { kitchenSlug: kitchen })
+      .then((d) => { if (!stale) setReadiness(recipeReadiness(d)); })
+      .catch((err) => {
+        console.error(err);
+        if (!stale) setReadinessFailed(true);
+      });
+    return () => { stale = true; };
+  }, [onHandOnly, kitchen]);
+  function toggleOnHand(next: boolean) {
+    const params = new URLSearchParams(searchParams);
+    if (next) params.set('onhand', '1');
+    else params.delete('onhand');
+    setSearchParams(params, { replace: true });
+  }
+
   // Keyboard-flow mode. Revealed only on focus-within of <main id="stage">
   // (the Layout adds `group/stage`). Default: current two-tab-per-card
   // behavior. Persisted so power users don't re-pick on every visit.
@@ -286,6 +322,23 @@ export default function RecipesPage() {
           return f && tags.some((t) => f.tags.includes(t));
         });
       });
+  // Ingredients on hand: everything on hand first, then most of it.
+  const ready = onHandOnly && readiness ? splitByReadiness(filtered, readiness) : null;
+  const shown = ready ? ready.all.concat(ready.most) : filtered;
+  // Text for the pre-mounted status region under the checkbox. Empty while
+  // the box is unchecked, the recipes haven't loaded, or there are none.
+  let onHandStatus = '';
+  if (onHandOnly && !loading && recipes.length > 0) {
+    if (ready) onHandStatus = readinessSummary(ready.all.length, ready.most.length);
+    else onHandStatus = readinessFailed ? 'Couldn\u2019t check your pantry.' : 'Checking your pantry\u2026';
+  }
+  const skeleton = (
+    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6" aria-hidden="true">
+      {[1, 2, 3].map((i) => (
+        <div key={i} className="h-64 rounded-xl bg-[var(--color-bg-card)] animate-pulse" />
+      ))}
+    </div>
+  );
 
   return (
     <div>
@@ -314,6 +367,26 @@ export default function RecipesPage() {
         onChange={(e) => setSearch(e.target.value)}
         className="field-input w-full mb-4"
       />
+
+      <div className="mb-4">
+        <label className="inline-flex items-center gap-2 text-sm cursor-pointer">
+          <input
+            type="checkbox"
+            checked={onHandOnly}
+            onChange={(e) => toggleOnHand(e.target.checked)}
+            aria-describedby="onhand-desc"
+            className="w-4 h-4 accent-[var(--color-accent)]"
+          />
+          <span>Ingredients on hand</span>
+        </label>
+        <p id="onhand-desc" className="text-xs text-[var(--color-text-secondary)] mt-1">
+          Only recipes you can make now, with all or most ingredients in your pantry.
+        </p>
+        {/* Mounted empty so the result is announced when it arrives. */}
+        <p role="status" className="text-xs font-medium">
+          {onHandStatus && <span className="block mt-1">{onHandStatus}</span>}
+        </p>
+      </div>
 
       {favoritesOnly && (
         <div className="mb-4 inline-flex items-center gap-2">
@@ -369,17 +442,23 @@ export default function RecipesPage() {
         </div>
       )}
 
-      {loading ? (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-          {[1, 2, 3].map((i) => (
-            <div key={i} className="h-64 rounded-xl bg-[var(--color-bg-card)] animate-pulse" />
-          ))}
-        </div>
-      ) : filtered.length === 0 ? (
+      {loading ? skeleton : filtered.length === 0 ? (
         <p className="text-[var(--color-text-secondary)] text-sm">
           {recipes.length === 0
             ? 'No recipes yet. Create your first one!'
             : 'No recipes match your search.'}
+        </p>
+      ) : onHandOnly && !ready ? (
+        // The status line under the checkbox already says "Checking your
+        // pantry…", so the placeholder adds no text.
+        readinessFailed ? (
+          <p className="text-[var(--color-text-secondary)] text-sm">
+            Couldn&rsquo;t check your pantry. Uncheck &ldquo;Ingredients on hand&rdquo; to see all recipes.
+          </p>
+        ) : skeleton
+      ) : shown.length === 0 ? (
+        <p className="text-[var(--color-text-secondary)] text-sm">
+          None of these recipes has all or most of its ingredients on hand.
         </p>
       ) : (
         <>
@@ -414,7 +493,7 @@ export default function RecipesPage() {
           </fieldset>
 
           <div id="recipe-list" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-            {filtered.map((r) => (
+            {shown.map((r) => (
               <RecipeCard
                 key={r.id}
                 recipe={r}

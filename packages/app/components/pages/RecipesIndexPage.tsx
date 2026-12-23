@@ -11,6 +11,14 @@ import { useKitchen } from '@/lib/kitchen-context';
 import IngredientTypeahead from '@pantry-host/shared/components/IngredientTypeahead';
 import { isBrowser, isServer } from '@pantry-host/shared/env';
 import { pageQuery } from '@pantry-host/shared/page-data';
+import {
+  RECIPE_READINESS_QUERY,
+  readinessSummary,
+  recipeReadiness,
+  splitByReadiness,
+  type RecipeReadiness,
+  type RecipeReadinessData,
+} from '@pantry-host/shared/recipe-readiness';
 
 export interface RecipeIndexItem {
   id: string;
@@ -82,6 +90,43 @@ export default function RecipesIndexPage({ initialData, query }: Props) {
     if (isBrowser) {
       const url = new URL(window.location.href);
       url.searchParams.delete('favorites');
+      window.history.replaceState({}, '', url);
+    }
+  }
+
+  // `?onhand=1` — "Ingredients on hand": only recipes whose ingredients are
+  // all or mostly in the pantry. In the URL so the choice survives the
+  // full-page loads to a recipe and back. What it needs (every recipe's
+  // ingredient lines + the pantry) is fetched when the box is checked, not
+  // with the page, so the index query stays small.
+  const [onHandOnly, setOnHandOnly] = useState(() => urlParam(query, 'onhand') === '1');
+  // null = not loaded yet.
+  const [readiness, setReadiness] = useState<Map<string, RecipeReadiness> | null>(null);
+  const [readinessFailed, setReadinessFailed] = useState(false);
+  const readinessCacheKey = `cache:recipe-readiness:${kitchen}`;
+  useEffect(() => {
+    if (!onHandOnly) return;
+    let stale = false;
+    setReadinessFailed(false);
+    gql<RecipeReadinessData>(RECIPE_READINESS_QUERY, { kitchenSlug: kitchen })
+      .then((d) => {
+        cacheSet(readinessCacheKey, d);
+        if (!stale) setReadiness(recipeReadiness(d));
+      })
+      .catch(() => {
+        if (stale) return;
+        const cached = cacheGet<RecipeReadinessData>(readinessCacheKey);
+        if (cached) setReadiness(recipeReadiness(cached));
+        else setReadinessFailed(true);
+      });
+    return () => { stale = true; };
+  }, [onHandOnly, kitchen]);
+  function toggleOnHand(next: boolean) {
+    setOnHandOnly(next);
+    if (isBrowser) {
+      const url = new URL(window.location.href);
+      if (next) url.searchParams.set('onhand', '1');
+      else url.searchParams.delete('onhand');
       window.history.replaceState({}, '', url);
     }
   }
@@ -159,6 +204,41 @@ export default function RecipesIndexPage({ initialData, query }: Props) {
     });
   }
 
+  // The filter chain: adult gate, favorites, search, tag pills, then
+  // ingredients on hand (everything on hand first, then most of it).
+  const q = search.toLowerCase().trim();
+  let visible = ageVerified
+    ? list
+    : list.filter((r) => !r.tags.some((t) => ADULT_TAGS.includes(t.toLowerCase())));
+  if (favoritesOnly) {
+    const favSet = new Set(favoriteIds);
+    visible = visible.filter((r) => favSet.has(r.id));
+  }
+  const searched = q
+    ? visible.filter((r) =>
+        r.title.toLowerCase().includes(q) ||
+        r.tags.some((t) => t.toLowerCase().includes(q))
+      )
+    : visible;
+  const filtered = activeFilters.size === 0
+    ? searched
+    : searched.filter((r) => {
+        const tags = r.tags.map((t) => t.toLowerCase());
+        return [...activeFilters].every((fKey) => {
+          const f = RECIPE_FILTERS.find((rf) => rf.key === fKey);
+          return f && tags.some((t) => f.tags.includes(t));
+        });
+      });
+  const ready = onHandOnly && readiness ? splitByReadiness(filtered, readiness) : null;
+  const shown = ready ? ready.all.concat(ready.most) : filtered;
+  // Text for the pre-mounted status region under the checkbox. Empty while
+  // the box is unchecked, the recipes haven't loaded, or there are none.
+  let onHandStatus = '';
+  if (onHandOnly && list.length > 0) {
+    if (ready) onHandStatus = readinessSummary(ready.all.length, ready.most.length);
+    else onHandStatus = readinessFailed ? 'Couldn\u2019t check your pantry.' : 'Checking your pantry\u2026';
+  }
+
   return (
     <>
       <Head><title>Recipes — Pantry Host</title></Head>
@@ -214,6 +294,26 @@ export default function RecipesIndexPage({ initialData, query }: Props) {
               ariaLabel="Recipe title suggestions"
             />
           </div>
+        </div>
+
+        <div data-requires-js className="mb-4">
+          <label className="inline-flex items-center gap-2 text-sm cursor-pointer">
+            <input
+              type="checkbox"
+              checked={onHandOnly}
+              onChange={(e) => toggleOnHand(e.target.checked)}
+              aria-describedby="onhand-desc"
+              className="w-4 h-4 accent-accent"
+            />
+            <span>Ingredients on hand</span>
+          </label>
+          <p id="onhand-desc" className="text-xs text-[var(--color-text-secondary)] mt-1">
+            Only recipes you can make now, with all or most ingredients in your pantry.
+          </p>
+          {/* Mounted empty so the result is announced when it arrives. */}
+          <p role="status" className="text-xs font-medium">
+            {onHandStatus && <span className="block mt-1">{onHandStatus}</span>}
+          </p>
         </div>
 
         {favoritesOnly && (
@@ -280,12 +380,9 @@ export default function RecipesIndexPage({ initialData, query }: Props) {
         </div>
 
         {(() => {
-          const q = search.toLowerCase().trim();
-          if (recipes === null) return loadFailed ? (
-            <p className="text-center py-12 text-[var(--color-text-secondary)]">Couldn&rsquo;t load recipes.</p>
-          ) : (
+          const skeleton = (label?: string) => (
             <>
-              <p className="sr-only">Loading recipes…</p>
+              {label && <p className="sr-only">{label}</p>}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6" aria-hidden="true">
                 {[1, 2, 3].map((i) => (
                   <div key={i} className="h-64 rounded-xl bg-[var(--color-bg-card)] animate-pulse" />
@@ -293,29 +390,9 @@ export default function RecipesIndexPage({ initialData, query }: Props) {
               </div>
             </>
           );
-
-          let visible = ageVerified
-            ? recipes
-            : recipes.filter((r) => !r.tags.some((t) => ADULT_TAGS.includes(t.toLowerCase())));
-          if (favoritesOnly) {
-            const favSet = new Set(favoriteIds);
-            visible = visible.filter((r) => favSet.has(r.id));
-          }
-          const searched = q
-            ? visible.filter((r) =>
-                r.title.toLowerCase().includes(q) ||
-                r.tags.some((t) => t.toLowerCase().includes(q))
-              )
-            : visible;
-          const filtered = activeFilters.size === 0
-            ? searched
-            : searched.filter((r) => {
-                const tags = r.tags.map((t) => t.toLowerCase());
-                return [...activeFilters].every((fKey) => {
-                  const f = RECIPE_FILTERS.find((rf) => rf.key === fKey);
-                  return f && tags.some((t) => f.tags.includes(t));
-                });
-              });
+          if (recipes === null) return loadFailed ? (
+            <p className="text-center py-12 text-[var(--color-text-secondary)]">Couldn&rsquo;t load recipes.</p>
+          ) : skeleton('Loading recipes…');
 
           if (recipes.length === 0) return (
             <div className="text-center py-20 text-[var(--color-text-secondary)]">
@@ -331,7 +408,23 @@ export default function RecipesIndexPage({ initialData, query }: Props) {
           );
 
           if (filtered.length === 0) return (
-            <p className="text-center py-12 text-[var(--color-text-secondary)]">No recipes match &ldquo;{search}&rdquo;</p>
+            <p className="text-center py-12 text-[var(--color-text-secondary)]">
+              {q ? <>No recipes match &ldquo;{search}&rdquo;</> : 'No recipes match these filters.'}
+            </p>
+          );
+
+          // Ingredients on hand: the status line under the checkbox already
+          // says "Checking your pantry…", so the placeholder adds no text.
+          if (onHandOnly && !ready) return readinessFailed ? (
+            <p className="text-center py-12 text-[var(--color-text-secondary)]">
+              Couldn&rsquo;t check your pantry. Uncheck &ldquo;Ingredients on hand&rdquo; to see all recipes.
+            </p>
+          ) : skeleton();
+
+          if (shown.length === 0) return (
+            <p className="text-center py-12 text-[var(--color-text-secondary)]">
+              None of these recipes has all or most of its ingredients on hand.
+            </p>
           );
 
           return (
@@ -368,7 +461,7 @@ export default function RecipesIndexPage({ initialData, query }: Props) {
               </fieldset>
 
             <ul id="recipe-list" role="list" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-6">
-              {filtered.map((r) => (
+              {shown.map((r) => (
                 <li key={r.id} className="grid grid-rows-[subgrid] row-span-4 mb-4">
                   <RecipeCard recipe={r} recipesBase={base} keyboardMode={keyboardMode} />
                 </li>

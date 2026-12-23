@@ -6,6 +6,8 @@
 #   ./flash.sh --all                 # also list internal/fixed disks (DANGER)
 #   ./flash.sh --no-verify           # skip the .sha256 check before writing
 #   ./flash.sh --no-expand           # don't grow the rootfs partition to fill the card
+#   ./flash.sh --expand-only         # don't write an image; just grow the rootfs partition
+#                                    # on a card that's flashed but not booted yet
 #   ./flash.sh --yes                 # don't ask for typed confirmation (DANGER)
 #
 # Companion to build.sh. It lists each candidate disk with its size and free
@@ -45,12 +47,14 @@ SHOW_ALL=0
 VERIFY=1
 ASSUME_YES=0
 EXPAND=1
+EXPAND_ONLY=0
 IMAGE=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --all)        SHOW_ALL=1 ;;
     --no-verify)  VERIFY=0 ;;
     --no-expand)  EXPAND=0 ;;
+    --expand-only) EXPAND_ONLY=1 ;;
     --yes|-y)     ASSUME_YES=1 ;;
     -h|--help)
       sed -n '2,/^$/p' "$0" | sed 's|^# \{0,1\}||'
@@ -136,8 +140,22 @@ expand_rootfs() {
     log "rootfs already fills the card (or unexpected layout) — nothing to grow"
     rm -f "$mbr"; return 0
   fi
-  sudo dd if="$mbr" of="$whole" bs=512 count=1 conv=notrunc 2>/dev/null || { warn "MBR write-back failed — skipping expand"; rm -f "$mbr"; return 0; }
-  rm -f "$mbr"; sync
+  # macOS remounts the boot volume whenever it notices the new table, and won't
+  # let anyone write to a disk with a mounted volume. That can land between the
+  # unmount above and this write, so unmount again and retry.
+  local try err wrote=0
+  for try in 1 2 3 4 5; do
+    [ "$os" = "Darwin" ] && { diskutil unmountDisk "$whole" >/dev/null 2>&1 || true; }
+    if err="$(sudo dd if="$mbr" of="$whole" bs=512 count=1 conv=notrunc 2>&1)"; then wrote=1; break; fi
+    sleep 1
+  done
+  rm -f "$mbr"
+  if (( ! wrote )); then
+    warn "could not update the partition table, so the card stays at ~2 GB: $(printf '%s\n' "$err" | head -n1)"
+    warn "before booting it, re-insert the card and run: ./flash.sh --expand-only"
+    return 0
+  fi
+  sync
   log "grew rootfs partition to fill the card"
 
   if [ "$os" = "Linux" ]; then
@@ -159,6 +177,7 @@ expand_rootfs() {
 
 # Resolve the image ---------------------------------------------------------
 
+if (( ! EXPAND_ONLY )); then
 if [ -z "$IMAGE" ]; then
   # Newest .img / .img.xz in dist/, by mtime. ls -t handles "no matches"
   # gracefully because nullglob isn't on; we filter the literal globs out.
@@ -185,6 +204,7 @@ if (( VERIFY )) && [ -f "$IMAGE.sha256" ] && command -v shasum >/dev/null 2>&1; 
     || die "checksum mismatch — image is corrupt or truncated, not flashing"
 elif (( VERIFY )) && [ ! -f "$IMAGE.sha256" ]; then
   warn "no $(basename "$IMAGE").sha256 next to the image — skipping verification"
+fi
 fi
 
 # Enumerate disks -----------------------------------------------------------
@@ -282,7 +302,8 @@ for i in "${!DISK_IDS[@]}"; do
 done
 echo
 
-read -r -p "Select a disk to flash [1-${#DISK_IDS[@]}] (anything else cancels): " choice
+(( EXPAND_ONLY )) && VERB="expand" || VERB="flash"
+read -r -p "Select a disk to $VERB [1-${#DISK_IDS[@]}] (anything else cancels): " choice
 [[ "$choice" =~ ^[0-9]+$ ]] || die "cancelled"
 [ "$choice" -ge 1 ] && [ "$choice" -le "${#DISK_IDS[@]}" ] || die "out of range — cancelled"
 
@@ -303,7 +324,11 @@ fi
 echo
 echo "  $SEL_LINE"
 echo
-echo "!! This ERASES $WHOLE entirely. Everything on it will be lost. !!"
+if (( EXPAND_ONLY )); then
+  echo "This only grows the rootfs partition on $WHOLE. Nothing is erased."
+else
+  echo "!! This ERASES $WHOLE entirely. Everything on it will be lost. !!"
+fi
 echo
 if (( ! ASSUME_YES )); then
   read -r -p "Type '$SEL' to confirm: " confirm
@@ -335,6 +360,7 @@ fi
 
 # Write ---------------------------------------------------------------------
 
+if (( ! EXPAND_ONLY )); then
 log "writing to $TARGET (sudo — you may be prompted for your password)"
 (( PROGRESS )) || warn "this dd has no progress output; on macOS press Ctrl-T to peek"
 
@@ -347,6 +373,7 @@ fi
 
 log "flushing buffers"
 sync
+fi
 
 # Grow the rootfs partition to fill the card (best-effort) -------------------
 if (( EXPAND )); then

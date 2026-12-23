@@ -60,35 +60,58 @@ impl TailscaleInfo {
     }
 }
 
-/// Run `sudo -n systemctl <args>`, swallowing the result. Best-effort by
-/// design: on the Pi image the service user (`pi`) has passwordless sudo, so
-/// these succeed; in dev there's no systemd (macOS) or no NOPASSWD rule
-/// (`-n` then fails fast instead of prompting), and we simply carry on. All
-/// fds are detached so a blocking notify-type start can't deadlock on stdio.
-fn systemctl(args: &[&str]) {
+/// Run `sudo -n <args>` and report whether it succeeded. Best-effort by
+/// design: on the Pi image the service user has passwordless sudo, so these
+/// succeed; in dev there's no systemd (macOS) or no NOPASSWD rule (`-n` then
+/// fails fast instead of prompting), and we simply carry on. All fds are
+/// detached so a blocking notify-type start can't deadlock on stdio.
+fn sudo(args: &[&str]) -> bool {
     let res = Command::new("sudo")
         .arg("-n")
-        .arg("systemctl")
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
     match res {
-        Ok(s) if s.success() => tracing::info!("systemctl {} ok", args.join(" ")),
-        Ok(s) => tracing::debug!("systemctl {} exited: {s}", args.join(" ")),
-        Err(e) => tracing::debug!("systemctl {} not run: {e}", args.join(" ")),
+        Ok(s) if s.success() => {
+            tracing::info!("sudo {} ok", args.join(" "));
+            true
+        }
+        Ok(s) => {
+            tracing::debug!("sudo {} exited: {s}", args.join(" "));
+            false
+        }
+        Err(e) => {
+            tracing::debug!("sudo {} not run: {e}", args.join(" "));
+            false
+        }
     }
 }
 
-/// Ensure tailscaled is running before we talk to its socket. The Pi image
-/// ships tailscaled *disabled at boot* (it adds ~8s to a Zero W boot and is
-/// dead weight until the device is linked — see packages/image/customize.sh),
-/// so the first `tailscale up` would otherwise fail with "tailscaled doesn't
-/// appear to be running". A notify-type `start` blocks until the daemon is
-/// ready, which is exactly what we want before `up`. No-op if already active.
-fn ensure_daemon_running() {
-    systemctl(&["start", "tailscaled.service"]);
+/// Ensure tailscaled is running, and takes orders from us, before we talk to
+/// its socket. The Pi image ships tailscaled *disabled at boot* (it adds ~8s to
+/// a Zero W boot and is dead weight until the device is linked, see
+/// packages/image/customize.sh), so the first `tailscale up` would otherwise
+/// fail with "tailscaled doesn't appear to be running". A notify-type `start`
+/// blocks until the daemon is ready; it's a no-op if already active.
+///
+/// tailscaled refuses `tailscale up` ("checkprefs access denied") from anyone
+/// but root or its configured operator, so set that too. Retried briefly in
+/// case the daemon isn't answering yet, and skipped when we couldn't start the
+/// service (dev, or a host that manages tailscaled itself).
+fn ensure_daemon_running(bin: &std::path::Path, operator_arg: &str) {
+    if !sudo(&["systemctl", "start", "tailscaled.service"]) {
+        return;
+    }
+    let bin = bin.to_string_lossy();
+    for _ in 0..5 {
+        if sudo(&[&bin, "set", operator_arg]) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    tracing::warn!("could not set the tailscale operator; `tailscale up` may be refused");
 }
 
 /// Persist tailscaled across reboots once a node is actually linked, so a
@@ -96,7 +119,7 @@ fn ensure_daemon_running() {
 /// after `tailscale up` succeeds — abandoning setup leaves the daemon
 /// un-enabled, keeping subsequent boots fast.
 fn persist_daemon_enabled() {
-    systemctl(&["enable", "tailscaled.service"]);
+    sudo(&["systemctl", "enable", "tailscaled.service"]);
 }
 
 fn which_tailscale() -> Option<PathBuf> {
@@ -321,11 +344,6 @@ pub fn start_connect(info: &TailscaleInfo, connect: &ConnectStateHandle, hostnam
     let connect = Arc::clone(connect);
 
     std::thread::spawn(move || {
-        // The Pi image defers tailscaled off the boot path, so it may not be
-        // running yet on the very first link. Start it (blocks until ready)
-        // before we hand it work.
-        ensure_daemon_running();
-
         // `--operator` lets the named local user run `tailscale` CLI commands
         // (status, logout, set, etc.) without sudo. We default to the systemd
         // unit's User= (`pi` on the Pi image) but honor TAILSCALE_OPERATOR so
@@ -336,6 +354,12 @@ pub fn start_connect(info: &TailscaleInfo, connect: &ConnectStateHandle, hostnam
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "pi".to_string());
         let operator_arg = format!("--operator={operator}");
+
+        // The Pi image defers tailscaled off the boot path, so it may not be
+        // running yet on the very first link. Start it (blocks until ready)
+        // before we hand it work.
+        ensure_daemon_running(&bin, &operator_arg);
+
         let child = Command::new(&bin)
             .args([
                 "up",

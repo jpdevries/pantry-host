@@ -166,10 +166,13 @@ Environment=TAILSCALE_OPERATOR=$USERNAME
 # (no :4001 suffix) once the Pi is on the LAN. Granting
 # CAP_NET_BIND_SERVICE lets pantry-server bind to privileged ports without
 # running as root.
+#
+# Do NOT add NoNewPrivileges= or CapabilityBoundingSet= here: either one breaks
+# sudo for everything pantry-server spawns, and the installer relies on it to
+# switch WiFi networks (src/wifi.rs) and to start + enable the deferred
+# tailscaled (src/tailscale.rs).
 Environment=GRAPHQL_PORT=80
 AmbientCapabilities=CAP_NET_BIND_SERVICE
-CapabilityBoundingSet=CAP_NET_BIND_SERVICE
-NoNewPrivileges=true
 DROPIN
 # Enable at next boot. We can't run `systemctl enable` against the offline
 # rootfs without a working dbus; create the wants-symlink by hand instead.
@@ -211,6 +214,8 @@ if [ -n "${HARDWARE_DIR:-}" ] && [ -f "$HARDWARE_DIR/pantry-status-led.dts" ]; t
       "$MOUNT_ROOT/home/$USERNAME/server/pantry-status-led.py"
     install -m 0644 "$HARDWARE_DIR/pantry-status-led.service" \
       "$MOUNT_ROOT/etc/systemd/system/pantry-status-led.service"
+    sed -i "s|/home/pi/|/home/$USERNAME/|g" \
+      "$MOUNT_ROOT/etc/systemd/system/pantry-status-led.service"
     ln -sf /etc/systemd/system/pantry-status-led.service \
       "$MOUNT_ROOT/etc/systemd/system/multi-user.target.wants/pantry-status-led.service"
   fi
@@ -247,43 +252,13 @@ rm -f "$MOUNT_ROOT/tmp/tailscale.deb"
 # before `tailscale up`, then `sudo systemctl enable tailscaled` once auth
 # succeeds, so a configured node restores its tunnel on every later boot but a
 # fresh image never pays the cost. pi's NOPASSWD sudo (configured below)
-# authorizes both, and tailscaled's control socket is world-rw (0666) so the
-# unprivileged `tailscale up --operator=pi` talks to it without sudo.
+# authorizes both. tailscaled only takes `tailscale up` from root or its
+# configured operator, so the server also runs `sudo tailscale set --operator`
+# right after starting it.
 # Strip whatever enablement the deb's postinst created.
 chroot "$MOUNT_ROOT" /bin/bash -c "systemctl disable tailscaled.service" 2>/dev/null || true
 rm -f "$MOUNT_ROOT/etc/systemd/system/multi-user.target.wants/tailscaled.service"
 
-# tailscale-set-operator oneshot --------------------------------------------
-# tailscaled gates LocalAPI commands (`tailscale up`, `tailscale set`, etc.)
-# behind the per-tailnet `--operator` setting. Out of the box only root can
-# issue them, so the installer-UI's "Sign in with Tailscale" button — which
-# invokes `tailscale up` as \$USERNAME via the pantry-server — silently
-# no-ops with `checkprefs access denied`. Running `sudo tailscale set
-# --operator=\$USER` once fixes it, but the user shouldn't have to know
-# that. Bake a oneshot that runs it on first boot, gated by a sentinel so
-# it doesn't re-run on every boot (or fight a future operator change).
-cat > "$MOUNT_ROOT/etc/systemd/system/tailscale-set-operator.service" <<UNIT
-[Unit]
-Description=Set tailscale operator to $USERNAME (so installer can run tailscale up)
-After=tailscaled.service
-Requires=tailscaled.service
-ConditionPathExists=!/var/lib/tailscale-set-operator.done
-
-[Service]
-Type=oneshot
-RemainAfterExit=true
-# Small wait so tailscaled's LocalAPI socket is actually up. \`tailscale
-# set\` returns fast once tailscaled answers — no exponential backoff in
-# the CLI itself, so we give it a few seconds rather than racing it.
-ExecStartPre=/bin/sleep 3
-ExecStart=/usr/bin/tailscale set --operator=$USERNAME
-ExecStartPost=/bin/touch /var/lib/tailscale-set-operator.done
-
-[Install]
-WantedBy=multi-user.target
-UNIT
-ln -sf /etc/systemd/system/tailscale-set-operator.service \
-  "$MOUNT_ROOT/etc/systemd/system/multi-user.target.wants/tailscale-set-operator.service"
 # dnsmasq-base for the captive portal (no-creds path only) -------------------
 # NM's shared-mode AP (ipv4.method=shared) hands out DHCP + DNS via dnsmasq-base.
 # It's a NetworkManager *Recommends* (not Depends), so a --no-install-recommends
@@ -797,6 +772,9 @@ if [ -z "$WIFI_SSID" ] && [ -n "${PORTAL_DIR:-}" ] && [ -f "$PORTAL_DIR/pantry-w
   install -m 0755 "$PORTAL_DIR/pantry-wifi-portal.py" \
     "$MOUNT_ROOT/home/$USERNAME/server/pantry-wifi-portal.py"
   install -m 0644 "$PORTAL_DIR/pantry-wifi-portal.service" \
+    "$MOUNT_ROOT/etc/systemd/system/pantry-wifi-portal.service"
+  # The unit is written for `pi`; follow whichever USERNAME the build picked.
+  sed -i "s|/home/pi/|/home/$USERNAME/|g" \
     "$MOUNT_ROOT/etc/systemd/system/pantry-wifi-portal.service"
   ln -sf /etc/systemd/system/pantry-wifi-portal.service \
     "$MOUNT_ROOT/etc/systemd/system/multi-user.target.wants/pantry-wifi-portal.service"

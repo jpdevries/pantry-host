@@ -429,11 +429,11 @@ PAGE_CSS = """
   .combo-clear{border:0;background:transparent;color:var(--muted);cursor:pointer;padding:.25rem;font-size:.95rem;line-height:1;display:none}
   .combo.has-value .combo-clear{display:grid;place-items:center}
   .combo-control .chev{flex:0 0 auto;color:var(--muted);display:grid;place-items:center;transition:transform .2s}
-  .combo[aria-expanded=true] .chev{transform:rotate(180deg)}
+  .combo.is-open .chev{transform:rotate(180deg)}
   .combo-list{position:absolute;z-index:30;left:0;right:0;top:calc(100% + .35rem);background:var(--card);
     border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow);
     max-height:16.5rem;overflow:auto;padding:.3rem;margin:0;list-style:none;display:none}
-  .combo[aria-expanded=true] .combo-list{display:block;animation:rise .16s ease both}
+  .combo.is-open .combo-list{display:block;animation:rise .16s ease both}
   .opt{display:flex;align-items:center;gap:.65rem;padding:.55rem .6rem;border-radius:calc(var(--radius) - .25rem);cursor:pointer}
   .opt .wifi{flex:0 0 auto;color:var(--text)}
   .opt .name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -556,14 +556,14 @@ PAGE_JS = '''
     var nets = (P.networks || []).slice();
 
     mount.innerHTML =
-      "<div class='combo' role='combobox' aria-haspopup='listbox' aria-expanded='false' aria-owns='combo-list'>"
+      "<div class='combo'>"
       + "<div class='combo-control'>"
       +   "<span class='lead'>" + wifiSVG(100) + "</span>"
-      +   "<input type='text' id='combo-input' autocomplete='off' autocapitalize='off' autocorrect='off' spellcheck='false' placeholder='Search for your network' aria-label='Network' aria-autocomplete='list' aria-controls='combo-list'>"
+      +   "<input type='text' id='combo-input' role='combobox' aria-expanded='false' autocomplete='off' autocapitalize='off' autocorrect='off' spellcheck='false' placeholder='Search for your network' aria-label='Network' aria-autocomplete='list' aria-controls='combo-list'>"
       +   "<button type='button' class='combo-clear' aria-label='Clear selection'>&#10005;</button>"
       +   "<span class='chev' aria-hidden='true'>" + CHEV + "</span>"
       + "</div>"
-      + "<ul class='combo-list' id='combo-list' role='listbox' tabindex='-1'></ul>"
+      + "<ul class='combo-list' id='combo-list' role='listbox' aria-label='Networks' tabindex='-1'></ul>"
       + "</div>";
 
     var combo = mount.querySelector(".combo");
@@ -584,8 +584,17 @@ PAGE_JS = '''
       var ok = sel.custom ? (customInput.value.trim().length > 0) : !!sel.ssid;
       connectBtn.disabled = !ok;
     }
-    function openList() { combo.setAttribute("aria-expanded", "true"); render(input.value); }
-    function closeList() { combo.setAttribute("aria-expanded", "false"); combo.removeAttribute("aria-activedescendant"); active = -1; }
+    // The input is the combobox: it holds focus, so it has to carry the
+    // expanded state and the active option for a screen reader to hear them.
+    function setOpen(open) {
+      combo.classList[open ? "add" : "remove"]("is-open");
+      input.setAttribute("aria-expanded", open ? "true" : "false");
+      input.removeAttribute("aria-activedescendant");
+      active = -1;
+    }
+    function isListOpen() { return combo.classList.contains("is-open"); }
+    function openList() { setOpen(true); render(input.value); }
+    function closeList() { setOpen(false); }
 
     function chooseNet(n) {
       if (!n) return;
@@ -598,7 +607,8 @@ PAGE_JS = '''
       setPasswordVisible(!isOpen(n.security));
       closeList();
       updateValidity();
-      try { input.blur(); } catch (e) {}
+      // On to the next thing to do: the password, or Connect if there is none.
+      try { (isOpen(n.security) ? connectBtn : el("net-psk")).focus(); } catch (e) {}
     }
     function chooseHidden(prefill) {        // the "Join a hidden network…" path (req #4)
       sel = { ssid: null, security: null, custom: true };
@@ -660,7 +670,7 @@ PAGE_JS = '''
       active = (active + dir + its.length) % its.length;
       for (var i = 0; i < its.length; i++) its[i].setAttribute("aria-selected", i === active ? "true" : "false");
       var act = its[active];
-      if (act) { act.scrollIntoView({ block: "nearest" }); combo.setAttribute("aria-activedescendant", act.id); }
+      if (act) { act.scrollIntoView({ block: "nearest" }); input.setAttribute("aria-activedescendant", act.id); }
     }
     function commit() {
       var its = items();
@@ -680,18 +690,20 @@ PAGE_JS = '''
     input.addEventListener("input", function () {
       sel = { ssid: null, security: null, custom: false };
       combo.classList.remove("has-value");
-      combo.setAttribute("aria-expanded", "true");
+      setOpen(true);
       manual.value = "";              // a free-typed value only counts once committed
       render(input.value);
       updateValidity();
     });
     input.addEventListener("keydown", function (e) {
-      if (e.key === "ArrowDown") { e.preventDefault(); if (combo.getAttribute("aria-expanded") !== "true") openList(); move(1); }
+      if (e.key === "ArrowDown") { e.preventDefault(); if (!isListOpen()) openList(); move(1); }
       else if (e.key === "ArrowUp") { e.preventDefault(); move(-1); }
-      else if (e.key === "Enter") { if (combo.getAttribute("aria-expanded") === "true" && commit()) e.preventDefault(); }
+      else if (e.key === "Enter") { if (isListOpen() && commit()) e.preventDefault(); }
       else if (e.key === "Escape") { closeList(); }
     });
-    clearBtn.addEventListener("mousedown", function (e) { e.preventDefault(); clearSel(); });
+    clearBtn.addEventListener("mousedown", function (e) { e.preventDefault(); });
+    clearBtn.addEventListener("click", clearSel);
+    combo.addEventListener("focusout", function (e) { if (!combo.contains(e.relatedTarget)) closeList(); });
     customInput.addEventListener("input", function () { manual.value = customInput.value.trim(); updateValidity(); });
     d.addEventListener("click", function (e) { if (!combo.contains(e.target)) closeList(); });
 
@@ -858,7 +870,7 @@ def render_portal(error=None):
       <div class="field pw" id="psk-field">
         <label for="net-psk">Password</label>
         <input type="password" id="net-psk" name="psk" autocomplete="off" placeholder="Network password">
-        <button type="button" class="toggle" id="pw-toggle" aria-label="Show password" tabindex="-1"></button>
+        <button type="button" class="toggle" id="pw-toggle" aria-label="Show password"></button>
       </div>
       <button type="submit" class="btn btn-primary btn-row" id="connect-btn">Connect</button>
     </form>

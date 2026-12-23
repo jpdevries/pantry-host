@@ -18,6 +18,18 @@ export default function Wifi() {
   // Read out by the status region below. Set only by something the user did
   // (a scan, a connect), so landing on the step announces nothing.
   const [announcement, setAnnouncement] = useState('');
+  // After setup this page is still served, as the place to change networks, so
+  // it offers a way out instead of the rest of the wizard.
+  const [setupDone, setSetupDone] = useState(false);
+
+  useEffect(() => {
+    api
+      .getSetupStatus()
+      .then((s) => setSetupDone(s.complete))
+      .catch(() => {
+        // Unknown: keep the wizard's own buttons.
+      });
+  }, []);
 
   // Initial fetch, then keep polling only while a connect is mid-flight.
   // Changing networks over the same WiFi link can drop this very page, so the
@@ -101,6 +113,12 @@ export default function Wifi() {
 
   const back = { label: 'Back', onClick: () => navigate('/') };
   const next = { label: 'Continue', onClick: () => navigate('/tailscale') };
+  const done = {
+    label: 'Done',
+    onClick: () => {
+      window.location.href = '/';
+    },
+  };
 
   if (!state) {
     return (
@@ -121,9 +139,13 @@ export default function Wifi() {
       stepIndex={2}
       totalSteps={5}
       title="WiFi"
-      back={back}
-      skip={{ label: 'Skip for now', onClick: next.onClick }}
-      primary={{ label: busy ? 'Working…' : 'Continue', onClick: next.onClick, disabled: busy }}
+      back={setupDone ? undefined : back}
+      skip={setupDone ? undefined : { label: 'Skip for now', onClick: next.onClick }}
+      primary={
+        setupDone
+          ? done
+          : { label: busy ? 'Working…' : 'Continue', onClick: next.onClick, disabled: busy }
+      }
     >
       <p className="text-lg text-[var(--color-text-secondary)] mb-6">
         You're already online — that's how this page loaded. You can confirm which network your

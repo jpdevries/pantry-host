@@ -5,16 +5,16 @@ Documentation=https://github.com/austin-liminal/pantry-host
 # Before=pantry-server.service so port 80 is ours alone while we run; the
 # pantry-server drop-in (wifi-portal.conf, no-creds path only) adds the matching
 # After=/Wants= so the server waits until this oneshot exits, then binds :80 on
-# the freshly-joined LAN. The fast gate exits in well under a second on an
-# already-provisioned device, so there's no boot penalty once WiFi is saved.
+# the freshly-joined LAN. With a saved network it exits as soon as that network
+# connects, and only opens the portal if it doesn't.
 After=NetworkManager.service network.target
 Wants=NetworkManager.service
 Before=pantry-server.service
 
 [Service]
 Type=oneshot
-# The portal blocks until the user provisions WiFi (or the device was already
-# provisioned and the fast gate exits immediately). No deadline on that wait.
+# The portal blocks until the device is online, by its saved network or by one
+# the user picks. No deadline on that wait.
 TimeoutStartSec=infinity
 ExecStart=/usr/bin/python3 /home/pi/server/pantry-wifi-portal.py
 # Never compete with anything else for the single ARMv6 core.

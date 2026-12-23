@@ -11,6 +11,10 @@
 #   ./build.sh --no-compress  # leave the raw .img next to the .img.xz (faster dd)
 #   ./build.sh --no-shrink    # keep the full ~2.4 GB rootfs (skip the shrink step)
 #   ./build.sh --keep-old     # keep previous dist/ images (skip the prune step)
+#   ./build.sh --env-file F   # read settings from F instead of .env.image
+#   ./build.sh --wifi-from-keychain SSID
+#                             # macOS: save SSID as the first network, with the
+#                             # password read from Keychain (never printed)
 #
 # Output: packages/image/dist/pantry-host-pi-zero-w-YYYYMMDD-HHMMSS.img(.xz)
 #         + matching .sha256
@@ -59,7 +63,7 @@ trap cleanup EXIT
 
 # Sweep orphaned staging images from prior runs that were killed before their
 # own trap could fire (the current run's staging is tracked via CLEANUP_PATHS).
-rm -f "$WORK_DIR"/staging-*.img
+rm -f "$WORK_DIR"/staging-*.img "$WORK_DIR"/staging-*-pantry-server
 
 # Flags ---------------------------------------------------------------------
 
@@ -72,6 +76,7 @@ FORCE_KERNEL=0
 COMPRESS=1
 SHRINK=1
 KEEP_OLD=0
+KEYCHAIN_SSID=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --skip-binary) SKIP_BINARY=1 ;;
@@ -83,6 +88,8 @@ while [[ $# -gt 0 ]]; do
     --no-compress) COMPRESS=0 ;;
     --no-shrink)   SHRINK=0 ;;
     --keep-old)    KEEP_OLD=1 ;;
+    --env-file)    [ -n "${2:-}" ] || die "--env-file needs a path"; ENV_FILE="$2"; shift ;;
+    --wifi-from-keychain) [ -n "${2:-}" ] || die "--wifi-from-keychain needs a network name"; KEYCHAIN_SSID="$2"; shift ;;
     -h|--help)
       sed -n '2,/^$/p' "$0" | sed 's|^# \{0,1\}||'
       exit 0
@@ -119,13 +126,35 @@ set -a; source "$ENV_FILE"; set +a
 # direct-join path), or leave them blank to ship the first-boot captive portal.
 : "${WIFI_SSID:=}"
 : "${WIFI_PSK:=}"
+: "${SEED_WIFI_SSID:=}"
+: "${SEED_WIFI_PSK:=}"
 : "${WIFI_COUNTRY:=US}"
 : "${HOSTNAME:=pantry}"
 : "${USERNAME:=pi}"
 : "${TIMEZONE:=Etc/UTC}"
 : "${KEYBOARD_LAYOUT:=us}"
 
-if [ -n "$WIFI_SSID" ]; then
+# Take the first network's password from the Mac's Keychain, so it never has to
+# be typed, pasted or kept in an env file. macOS asks the user to approve it.
+if [ -n "$KEYCHAIN_SSID" ]; then
+  command -v security >/dev/null 2>&1 || die "--wifi-from-keychain only works on macOS"
+  [ -z "$SEED_WIFI_SSID$SEED_WIFI_PSK" ] || die "--wifi-from-keychain: clear SEED_WIFI_SSID and SEED_WIFI_PSK in $ENV_FILE first"
+  log "WiFi: asking Keychain for the '$KEYCHAIN_SSID' password (approve the macOS prompt)"
+  SEED_WIFI_PSK="$(security find-generic-password -D 'AirPort network password' -a "$KEYCHAIN_SSID" -w /Library/Keychains/System.keychain 2>/dev/null)" \
+    || die "no password from Keychain for '$KEYCHAIN_SSID' (not saved on this Mac, or the prompt was declined)"
+  # WPA passphrases are 8-63 characters; 64 is a raw key. Report only that it's wrong.
+  if [ "${#SEED_WIFI_PSK}" -lt 8 ] || [ "${#SEED_WIFI_PSK}" -gt 64 ]; then
+    die "what Keychain returned for '$KEYCHAIN_SSID' isn't a usable WiFi password"
+  fi
+  SEED_WIFI_SSID="$KEYCHAIN_SSID"
+  umask 077   # the finished image holds the password, so keep it to this user
+fi
+
+if [ -n "$WIFI_SSID" ] && [ -n "$SEED_WIFI_SSID" ]; then
+  die "set WIFI_SSID or SEED_WIFI_SSID, not both (WIFI_SSID turns off changing networks later)"
+elif [ -n "$SEED_WIFI_SSID" ]; then
+  log "WiFi: '$SEED_WIFI_SSID' saved as the first network, captive portal as the fallback"
+elif [ -n "$WIFI_SSID" ]; then
   log "WiFi: baking credentials for SSID '$WIFI_SSID' (fast direct-join path)"
 else
   log "WiFi: no credentials set — image will ship the first-boot captive portal"
@@ -315,6 +344,15 @@ cp "$PI_OS_RAW" "$STAGING_IMG"
 CLEANUP_PATHS+=("$STAGING_IMG")
 log "staging image: $STAGING_IMG ($(du -h "$STAGING_IMG" | cut -f1))"
 
+# Mount a fresh copy of the binary, not dist/ itself. build-pi.sh overwrites that
+# file in place, and Docker Desktop can go on reporting the previous build's size
+# for it, so the customizer would install a truncated server. The checksum lets
+# customize.sh refuse one if it ever happens again.
+STAGING_BIN="$WORK_DIR/staging-$STAMP-pantry-server"
+CLEANUP_PATHS+=("$STAGING_BIN")
+cp "$BINARY_PATH" "$STAGING_BIN"
+BINARY_SHA256="$(shasum -a 256 "$BINARY_PATH" | awk '{print $1}')"
+
 # Hand the built kernel to the customizer when we have one. Built as an array
 # so --no-kernel (empty KERNEL_OUT) adds nothing; the ${arr[@]+…} guard keeps
 # the empty expansion safe under `set -u` on macOS's bash 3.2.
@@ -341,9 +379,11 @@ fi
 # Bind-mount paths into the container. /work/image.img must be the same
 # device that the host writes to, so the customized data lands back here.
 log "running customizer (this takes a few minutes under QEMU)"
+# Secrets go by name only (-e NAME), which keeps their values out of `ps`.
+export WIFI_PSK SEED_WIFI_PSK USER_PASSWORD="${USER_PASSWORD:-}"
 docker run --rm --privileged \
   -v "$STAGING_IMG:/work/image.img" \
-  -v "$BINARY_PATH:/work/pantry-server:ro" \
+  -v "$STAGING_BIN:/work/pantry-server:ro" \
   -v "$TAILSCALE_DEB:/work/tailscale.deb:ro" \
   -v "$SERVER_DIR:/work/server:ro" \
   ${KERNEL_RUN_ARGS[@]+"${KERNEL_RUN_ARGS[@]}"} \
@@ -351,15 +391,18 @@ docker run --rm --privileged \
   ${PORTAL_RUN_ARGS[@]+"${PORTAL_RUN_ARGS[@]}"} \
   -e IMAGE_PATH=/work/image.img \
   -e BINARY_PATH=/work/pantry-server \
+  -e BINARY_SHA256="$BINARY_SHA256" \
   -e TAILSCALE_DEB_PATH=/work/tailscale.deb \
   -e SERVER_DIR=/work/server \
   -e SHRINK_ROOTFS="$SHRINK" \
   -e WIFI_SSID="$WIFI_SSID" \
-  -e WIFI_PSK="$WIFI_PSK" \
+  -e WIFI_PSK \
+  -e SEED_WIFI_SSID="$SEED_WIFI_SSID" \
+  -e SEED_WIFI_PSK \
   -e WIFI_COUNTRY="$WIFI_COUNTRY" \
   -e HOSTNAME="$HOSTNAME" \
   -e USERNAME="$USERNAME" \
-  -e USER_PASSWORD="${USER_PASSWORD:-}" \
+  -e USER_PASSWORD \
   -e SSH_AUTHORIZED_KEYS="${SSH_AUTHORIZED_KEYS:-}" \
   -e TIMEZONE="$TIMEZONE" \
   -e KEYBOARD_LAYOUT="$KEYBOARD_LAYOUT" \

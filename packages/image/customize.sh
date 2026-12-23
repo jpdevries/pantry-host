@@ -15,6 +15,8 @@
 #   WIFI_SSID, WIFI_PSK, WIFI_COUNTRY, HOSTNAME, USERNAME, USER_PASSWORD,
 #   SSH_AUTHORIZED_KEYS, TIMEZONE, KEYBOARD_LAYOUT
 # Optional env:
+#   BINARY_SHA256      — checksum the installed pantry-server must match
+#   SEED_WIFI_SSID, SEED_WIFI_PSK — a first network for the captive-portal image
 #   KERNEL_DIR         — staged custom-kernel dir (kernel-pantry.img + kmod/ +
 #                        kernelrelease). When unset (build.sh --no-kernel), the
 #                        image ships the stock Pi OS kernel unchanged.
@@ -46,6 +48,8 @@ die()  { echo "[customize] error: $*" >&2; exit 1; }
 : "${SSH_AUTHORIZED_KEYS:=}"
 : "${WIFI_SSID:=}"
 : "${WIFI_PSK:=}"
+: "${SEED_WIFI_SSID:=}"
+: "${SEED_WIFI_PSK:=}"
 
 if [ -z "$USER_PASSWORD" ] && [ -z "$SSH_AUTHORIZED_KEYS" ]; then
   die "set USER_PASSWORD or SSH_AUTHORIZED_KEYS in .env.image — otherwise the Pi has no way in"
@@ -134,6 +138,10 @@ fi
 log "installing pantry-server binary"
 mkdir -p "$MOUNT_ROOT/home/$USERNAME/server"
 install -m 0755 "$BINARY_PATH" "$MOUNT_ROOT/home/$USERNAME/server/pantry-server"
+if [ -n "${BINARY_SHA256:-}" ]; then
+  echo "$BINARY_SHA256  $MOUNT_ROOT/home/$USERNAME/server/pantry-server" | sha256sum -c --quiet - \
+    || die "pantry-server was corrupted on its way into the image"
+fi
 # Also drop a symlink in /usr/local/bin/ so the binary is on PATH for SSH
 # debugging sessions.
 ln -sf "/home/$USERNAME/server/pantry-server" "$MOUNT_ROOT/usr/local/bin/pantry-server"
@@ -793,6 +801,33 @@ PORTALDROP
   # NM reads extra dnsmasq config for shared-mode APs from this dir; the daemon
   # writes the captive `address=/#/10.42.0.1` rule into it at runtime.
   install -d -m 755 "$MOUNT_ROOT/etc/NetworkManager/dnsmasq-shared.d"
+
+  # Optional first network. Unlike WIFI_SSID (which masks NetworkManager), this
+  # is an ordinary saved network, so the owner can change it: in the installer's
+  # WiFi step, or through the portal, which opens when it can't be reached. Its
+  # id is the bare SSID, not the `pantry-<ssid>` the portal and installer use,
+  # because they delete their own profile when a join fails.
+  if [ -n "$SEED_WIFI_SSID" ]; then
+    log "saving '$SEED_WIFI_SSID' as the first network to try"
+    # Keyfile escaping: backslash and a leading space. `ssid` alone is a list,
+    # so it needs its separator escaped too.
+    kf() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/^ /\\s/'; }
+    install -d -m 700 "$MOUNT_ROOT/etc/NetworkManager/system-connections"
+    SEED_CONN="$MOUNT_ROOT/etc/NetworkManager/system-connections/preset-wifi.nmconnection"
+    {
+      printf '[connection]\nid=%s\nuuid=%s\ntype=wifi\nautoconnect=true\n\n' \
+        "$(kf "$SEED_WIFI_SSID")" "$(cat /proc/sys/kernel/random/uuid)"
+      printf '[wifi]\nmode=infrastructure\nssid=%s\n\n' \
+        "$(kf "$SEED_WIFI_SSID" | sed 's/;/\\;/g')"
+      if [ -n "$SEED_WIFI_PSK" ]; then
+        printf '[wifi-security]\nkey-mgmt=wpa-psk\npsk=%s\n\n' "$(kf "$SEED_WIFI_PSK")"
+      fi
+      printf '[ipv4]\nmethod=auto\n\n[ipv6]\nmethod=auto\n'
+    } > "$SEED_CONN"
+    # NetworkManager ignores a keyfile that isn't root-owned and private.
+    chown 0:0 "$SEED_CONN"
+    chmod 600 "$SEED_CONN"
+  fi
 elif [ -z "$WIFI_SSID" ]; then
   warn "no baked WiFi credentials and no PORTAL_DIR — image boots with NetworkManager enabled but no captive portal (set up WiFi over SSH/console)"
 fi

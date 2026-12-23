@@ -35,6 +35,7 @@ The one thing you *must* set is a way in — `USER_PASSWORD` and/or
 | `USER_PASSWORD`      | Initial user password (gets hashed at build)     |
 | `SSH_AUTHORIZED_KEYS`| Set instead of (or with) a password              |
 | `WIFI_SSID`          | Network to bake in — **blank ⇒ captive portal**  |
+| `SEED_WIFI_SSID`     | First network for a gift: joins by itself, and the owner can still change it (pair with `SEED_WIFI_PSK`, leave `WIFI_SSID` blank) |
 | `WIFI_PSK`           | WPA2 password for that network                   |
 | `WIFI_COUNTRY`       | 2-letter regulatory domain (default `US`)        |
 
@@ -42,6 +43,13 @@ Leave `WIFI_SSID`/`WIFI_PSK` blank to ship the first-boot captive portal
 instead of baking a network in (see [First boot](#first-boot)). `HOSTNAME`
 defaults to `pantry` (reachable at `pantry.local` over mDNS); `USERNAME`
 defaults to `pi` because the bundled systemd unit is pinned to that user.
+
+On a Mac, `./build.sh --wifi-from-keychain "Network Name"` saves that network
+the same way `SEED_WIFI_SSID` does, but reads its password from Keychain, so it
+never goes in a file you edit or on the command line. The Mac must have joined
+the network before, and macOS may ask you to approve the read. The finished
+image and card still contain the password (NetworkManager needs it), so treat
+both as private.
 
 ## Build
 
@@ -154,9 +162,10 @@ online by the time `pantry-server` is up.
 oneshot — `pantry-wifi-portal.service` — runs first (ordered
 `Before=pantry-server.service`, so it owns port 80 while it runs):
 
-1. **Already provisioned?** A fast gate checks for a saved WiFi profile. If one
-   exists the portal exits immediately and NM autoconnects in parallel — no
-   boot penalty once the device has been set up once.
+1. **Network already saved?** The portal waits up to two minutes for it to
+   connect, then exits and pantry-server starts. If it can't connect (new
+   router, changed password, different house), the portal opens, and retries the
+   saved network every few minutes in case the router was only slow to start.
 2. **Otherwise** it raises an open `PantryHost-XXXX` AP (NM shared mode → DHCP
    + DNS on `10.42.0.1`) and serves a sign-in page. Join the AP from a phone or
    laptop; the OS "Sign in to network" sheet pops (captive DNS sends every
@@ -403,9 +412,9 @@ a load-bearing symbol didn't land as built-in.
 - **Captive portal doesn't appear (no-creds path):** `journalctl -u
   pantry-wifi-portal` for the daemon log. The AP needs `dnsmasq-base` for
   DHCP/DNS (the build installs it) and a real `iw reg get` domain to beacon. If
-  the device already has a saved WiFi profile, the portal's fast gate exits
-  without raising the AP — `nmcli connection show` to inspect; delete the saved
-  profile to force the portal back.
+  the device has a saved WiFi network, the portal opens only when that network
+  hasn't connected within two minutes of boot — `nmcli connection show` to
+  inspect; delete the saved profile to force the portal back.
 - **pantry-server log:** `journalctl -u pantry-server` (or `-f` to tail).
 - **`docker run` returns "operation not permitted":** Docker Desktop on
   macOS needs the *Allow privileged containers* setting (Settings →

@@ -32,6 +32,8 @@ mod routes;
 mod scrape;
 mod tailscale;
 mod units;
+mod update;
+mod update_apply;
 mod wifi;
 
 use std::sync::Mutex;
@@ -65,6 +67,8 @@ pub struct AppState {
     /// In-flight `nmcli ... connect` state shared between the connect kicker
     /// and the status reader. Always present; just empty between flows.
     pub wifi_connect: crate::wifi::ConnectStateHandle,
+    /// What the updater is doing right now.
+    pub update: update::PhaseHandle,
     /// Local GraphQL port — needed by the tailscale serve check to see
     /// whether an existing serve rule already proxies to us.
     pub graphql_port: u16,
@@ -73,8 +77,15 @@ pub struct AppState {
 fn main() -> anyhow::Result<()> {
     // As root, on the Pi image only. Before the async runtime, the database and
     // everything else the server needs, so none of it runs with privileges.
-    if std::env::args().nth(1).as_deref() == Some(privileged::HELPER_FLAG) {
-        return privileged::run_helper();
+    match std::env::args().nth(1).as_deref() {
+        Some(privileged::HELPER_FLAG) => return privileged::run_helper(),
+        Some(update_apply::APPLY_FLAG) => return update_apply::run_apply(),
+        Some(update_apply::FINISH_FLAG) => return update_apply::run_finish(),
+        Some(update_apply::VERSION_FLAG) => {
+            println!("{}", update::RUNNING);
+            return Ok(());
+        }
+        _ => {}
     }
 
     // Check a downloaded asset and exit. Prints what the publisher signed, so a
@@ -150,8 +161,10 @@ async fn serve() -> anyhow::Result<()> {
         tailscale_connect: Arc::new(Mutex::new(ConnectState::default())),
         wifi: wifi_info,
         wifi_connect: Arc::new(Mutex::new(wifi::ConnectState::default())),
+        update: Arc::default(),
         graphql_port: port,
     });
+    update::spawn_daily(Arc::clone(&state));
 
     // The Node graphql-server.ts accepts POST on the root path for GraphQL and
     // serves multiple other endpoints on the same port. Mirror that surface so
@@ -197,6 +210,11 @@ async fn serve() -> anyhow::Result<()> {
         .route("/api/wifi/status", get(routes::wifi::status))
         .route("/api/wifi/scan", get(routes::wifi::scan))
         .route("/api/wifi/connect", post(routes::wifi::connect))
+        .route("/api/version", get(routes::update::version))
+        .route("/api/update/status", get(routes::update::status))
+        .route("/api/update/auto", post(routes::update::auto))
+        .route("/api/update/check", post(routes::update::check))
+        .route("/api/update/install", post(routes::update::install))
         .route("/api/bluesky/status", get(routes::bluesky::status))
         .route("/api/bluesky/connect", post(routes::bluesky::connect))
         .route("/api/bluesky/disconnect", post(routes::bluesky::disconnect))

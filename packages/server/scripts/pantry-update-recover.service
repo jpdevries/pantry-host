@@ -1,0 +1,29 @@
+[Unit]
+Description=Finish or undo an interrupted Pantry Host update
+Documentation=https://github.com/jpdevries/pantry-host/blob/main/packages/server/README.md
+# Only there if the power went out partway through.
+ConditionPathExists=/var/lib/pantry-update/pending.json
+# It decides by asking the server whether it's up, so the server goes first.
+After=pantry-server.service
+
+[Service]
+Type=oneshot
+# The copy of the OLD version. The new one may be the reason we're here.
+ExecStart=/usr/local/lib/pantry-host/pantry-server.previous --finish-update
+Environment=GRAPHQL_PORT=80
+StateDirectory=pantry-update
+StateDirectoryMode=0755
+TimeoutStartSec=30min
+Nice=10
+ProtectSystem=strict
+ReadWritePaths=/usr/local/lib/pantry-host /var/lib/pantry-host
+IPAddressDeny=any
+IPAddressAllow=localhost
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+
+[Install]
+WantedBy=multi-user.target

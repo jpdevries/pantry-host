@@ -48,7 +48,16 @@ export interface WifiNetwork {
   security: string;
 }
 
+/** Only the self-updating Pi image has `supported: true`. */
+export interface UpdateStatus {
+  supported: boolean;
+  auto: boolean;
+}
+
 export const api = {
+  getUpdateStatus: () => request<UpdateStatus>('/api/update/status'),
+  setAutoUpdate: (on: boolean) =>
+    request<UpdateStatus>('/api/update/auto', { method: 'POST', body: JSON.stringify({ on }) }),
   getSetupStatus: () => request<SetupStatus>('/api/setup-status'),
   getWifiStatus: () => request<WifiState>('/api/wifi/status'),
   scanWifi: () => request<{ networks: WifiNetwork[] }>('/api/wifi/scan'),

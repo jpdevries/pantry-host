@@ -164,8 +164,12 @@ log "installing pantry-server.service + privileged helper"
 install -m 0644 "$SERVER_DIR/scripts/pantry-server.service" \
   "$SERVER_DIR/scripts/pantry-helper.socket" \
   "$SERVER_DIR/scripts/pantry-helper@.service" \
+  "$SERVER_DIR/scripts/pantry-update.service" \
+  "$SERVER_DIR/scripts/pantry-update-recover.service" \
   "$MOUNT_ROOT/etc/systemd/system/"
 mkdir -p "$MOUNT_ROOT/etc/systemd/system/pantry-server.service.d"
+install -m 0644 "$SERVER_DIR/scripts/pantry-update.conf" \
+  "$MOUNT_ROOT/etc/systemd/system/pantry-server.service.d/pantry-update.conf"
 cat > "$MOUNT_ROOT/etc/systemd/system/pantry-server.service.d/pi-image.conf" <<DROPIN
 [Unit]
 Wants=pantry-helper.socket
@@ -210,6 +214,8 @@ ln -sf /etc/systemd/system/pantry-helper.socket \
 mkdir -p "$MOUNT_ROOT/etc/systemd/system/multi-user.target.wants"
 ln -sf /etc/systemd/system/pantry-server.service \
   "$MOUNT_ROOT/etc/systemd/system/multi-user.target.wants/pantry-server.service"
+ln -sf /etc/systemd/system/pantry-update-recover.service \
+  "$MOUNT_ROOT/etc/systemd/system/multi-user.target.wants/pantry-update-recover.service"
 
 # Status LED (optional) ------------------------------------------------------
 # A breadboard RGB LED (common cathode; GPIO17=R/22=G/27=B) + power button

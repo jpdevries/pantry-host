@@ -934,7 +934,7 @@ def render_portal(error=None):
   <section class="view" id="v-form">
     <div class="signal sm"><span class="core">{SVG_WIFI}</span></div>
     <h1 class="title" tabindex="-1">Connect to Wi-Fi</h1>
-    <p class="sub">Choose your home network so your pantry can get online.</p>
+    <p class="sub">Choose the Wi-Fi your phones and computers use. On a guest network, they usually can’t open your pantry.</p>
     {err_html}
     <form id="net-form" method="POST" action="/connect" novalidate>
       <div class="field enhanced">

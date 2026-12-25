@@ -11,10 +11,10 @@
 //! # Who verifies
 //!
 //! Whoever is about to *install*, never whoever downloaded. On the Pi image the
-//! unprivileged server fetches an asset into its own state directory and then
-//! asks the root helper to install it ([`crate::privileged`]); the helper
-//! re-reads the staged file and calls [`verify`] itself, against the key
-//! compiled into its own binary. A server that has been taken over can stage
+//! unprivileged server fetches an asset into its own state directory
+//! ([`crate::update`]) and then asks root to install it; the root process
+//! ([`crate::update_apply`]) reads the staged file and verifies it itself,
+//! against the key compiled into its own binary. A server that has been taken over can stage
 //! whatever bytes it likes and gain nothing by it. Moving this check to the
 //! caller's side would hand that attacker root, so don't.
 //!
@@ -52,6 +52,10 @@ const NOT_GENERATED: &str = "NOT-YET-GENERATED";
 
 /// The artifact name this crate's own binary is published under.
 pub const ARTIFACT: &str = "pantry-server";
+
+/// Which release asset this build is: `armv6`, `armv7`, `arm64`, or empty for a
+/// build that isn't one of them. Set by `build.rs`.
+pub const TARGET: &str = env!("PANTRY_RELEASE_TARGET");
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -123,9 +127,20 @@ pub fn verify(bin: &[u8], signature_text: &str) -> Result<ReleaseInfo, Error> {
     verify_with(&public_key()?, bin, signature_text)
 }
 
+/// What a signature file *says* it signs, without checking that it did.
+///
+/// For deciding whether a 13 MB download is worth starting, and nothing else:
+/// anyone who can answer for the download server can write this. The install
+/// path verifies the real thing.
+pub fn claimed(signature_text: &str) -> Result<ReleaseInfo, Error> {
+    let signature =
+        Signature::decode(signature_text).map_err(|e| Error::BadSignature(e.to_string()))?;
+    ReleaseInfo::parse(signature.trusted_comment())
+}
+
 /// Verify against a caller-supplied key. Only the tests and the
 /// `--verify-release` subcommand should need this; everything that installs
-/// goes through [`verify`] so the trust anchor cannot be swapped out.
+/// passes [`public_key`] so the trust anchor cannot be swapped out.
 pub fn verify_with(
     key: &PublicKey,
     bin: &[u8],

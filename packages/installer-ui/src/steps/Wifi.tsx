@@ -266,6 +266,10 @@ export default function Wifi() {
             </button>
           </form>
           <p className="mt-3 text-xs text-[var(--color-text-secondary)]">
+            Pick the network your phones and computers use. On a guest network, they usually can't
+            open your pantry.
+          </p>
+          <p className="mt-2 text-xs text-[var(--color-text-secondary)]">
             Switching networks may disconnect this page. After it connects, reach your pantry at{' '}
             <span className="font-mono">http://pantry.local</span>.
           </p>

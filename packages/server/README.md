@@ -406,29 +406,71 @@ pantry-server --verify-release pantry-server-armv6 pantry-server-armv6.minisig a
 
 The third form is the contract, not just the cryptography: it refuses a legacy
 (non-prehashed) signature, a signed artifact that is not the server, a build for
-another target, and anything that is not strictly newer than the running
-version. Give it no target argument to inspect an asset rather than clear it
-for installation. It exits non-zero on any rejection and distinguishes wrong
-bytes, wrong key and wrong format, because those need completely different
-fixes.
+another target. It also says whether the asset is newer than the running version,
+but that alone doesn't fail it: refusing to go backwards is the updater's job
+(below). Give it no target argument to inspect an asset rather than clear it for
+installation. It exits non-zero on any rejection and distinguishes wrong bytes,
+wrong key and wrong format, because those need completely different fixes.
 
 ### Who verifies, and where this stops
 
 Verification belongs to whoever is about to **install**, never to whoever
-downloaded. When the updater lands, the unprivileged server will fetch an asset
-into its own state directory and ask the root helper to install it; the helper
-re-reads the staged file and calls `release::verify` itself, against the key
-compiled into its own binary. A server that has been taken over can stage
-whatever bytes it likes and gain nothing by it. Moving that check to the
-caller's side would hand such an attacker root — see the threat model at the top
-of `src/privileged.rs`, which is the same one.
+downloaded. On the Pi image the unprivileged server fetches an asset into its own
+directory and root verifies it again, against the key compiled into the version
+already installed. A server that has been taken over can stage whatever bytes it
+likes and gain nothing by it. Moving that check to the caller's side would hand
+such an attacker root. See the next section, and the threat model at the top of
+`src/privileged.rs`, which is the same one.
 
-Not built yet, deliberately: the download, the atomic swap, the health check and
-rollback, `pantry-update.timer`, the opt-in toggle in `/settings`, and an
-`/api/version` endpoint. Note also that the helper runs with
-`ProtectSystem=strict`, so it cannot write to `/usr/local/lib/pantry-host` until
-that unit gains a `ReadWritePaths=`. And an unattended updater must snapshot the
-database first: the binary migrates in place on first start.
+## Automatic updates (Pi image)
+
+Off until the owner turns it on, in the last step of the setup wizard or under
+Settings → Software updates. Then once a day (first 5 to 35 minutes after boot) the
+server asks GitHub for the latest release's signature file. If that claims a newer
+version, it downloads the binary and asks root to install it. "Check for updates"
+does the same on request. Nothing contacts GitHub otherwise.
+
+| Where | What |
+|---|---|
+| `src/update.rs` | Unprivileged half, in the server: check, download, ask. |
+| `src/routes/update.rs` | `/api/version`, `/api/update/{status,auto,check,install}`. |
+| `src/privileged.rs` | `InstallUpdate` starts the unit below. It takes no details from the server. |
+| `src/update_apply.rs` | Root half: verify, back up, swap, undo. |
+| `scripts/pantry-update.service` | Runs the root half. Can write to two directories; can reach only this device. |
+| `scripts/pantry-update-recover.service` | At boot, if the power went out partway: finish or undo. Runs the *old* binary. |
+| `scripts/pantry-update.conf` | Drop-in that tells the server this device can update itself. |
+
+Root refuses, before stopping anything, whatever isn't signed by our key, isn't for
+this device, isn't strictly newer, doesn't run, or reports another version than it
+was signed as. Then it stops the server, copies the database, renames the new
+binary into place and waits up to three minutes for it to answer with the right
+version. If it doesn't, the database and the old binary go back, and that version
+isn't tried again automatically. `/var/lib/pantry-update/last.json` says how it
+went; the settings page shows it, and `journalctl -u pantry-update` has the rest.
+
+Things to know:
+
+- **Only the binary is updated** (the frontend is inside it). A release that needs a
+  changed systemd unit won't get it this way; use `update-pi-by-hand.sh` or a new
+  image, and keep the new binary working with the old units.
+- **A release needs an asset for every device in use.** With no
+  `pantry-server-armv6.minisig` on the latest release, a Pi Zero sees nothing new.
+- **Rolling back also undoes recipes added while the new version was failing**, three
+  minutes at most.
+- **`PANTRY_UPDATE_URL`** points the server at another place to look, for trying
+  assets out before a release. The signature rules don't change.
+
+### Cards made before the updater
+
+They need it installed once, over SSH, from a directory `release-pi.sh` made:
+
+```bash
+./scripts/update-pi-by-hand.sh pi@pantry.local dist/release/v0.10.2
+```
+
+It checks the signature on this machine, then backs up, installs and rolls back like
+the updater does, and adds the units. It works on images that keep the server in
+`/usr/local/lib/pantry-host`, and stops before changing anything on older ones.
 
 ## Configuration
 
@@ -484,7 +526,9 @@ src/
 ├── ingredient_parse.rs   # qty + unit parser (mirrors parseIngredientLine)
 ├── iso_duration.rs       # PT30M → 30 minutes
 ├── anthropic.rs          # Messages API client + prompt builder
-├── privileged.rs         # root helper for WiFi + Tailscale changes on the Pi image
+├── privileged.rs         # root helper for WiFi, Tailscale + updates on the Pi image
+├── update.rs             # finds + downloads a newer release (unprivileged)
+├── update_apply.rs       # installs it, or puts the old one back (root)
 ├── release.rs            # verifies a signed release before it may replace a
 │                         # running binary; --verify-release CLI
 ├── routes/

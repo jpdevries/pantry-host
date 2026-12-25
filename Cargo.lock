@@ -1380,6 +1380,7 @@ dependencies = [
  "axum",
  "chrono",
  "image",
+ "libc",
  "mime_guess",
  "minisign",
  "minisign-verify",

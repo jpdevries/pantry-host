@@ -27,6 +27,7 @@ mod iso_duration;
 mod models;
 mod pantry_decrement;
 mod privileged;
+mod release;
 mod routes;
 mod scrape;
 mod tailscale;
@@ -74,6 +75,12 @@ fn main() -> anyhow::Result<()> {
     // everything else the server needs, so none of it runs with privileges.
     if std::env::args().nth(1).as_deref() == Some(privileged::HELPER_FLAG) {
         return privileged::run_helper();
+    }
+
+    // Check a downloaded asset and exit. Prints what the publisher signed, so a
+    // recipient can audit an update without trusting the download.
+    if std::env::args().nth(1).as_deref() == Some(release::VERIFY_FLAG) {
+        return release::run_verify_cli();
     }
     serve()
 }

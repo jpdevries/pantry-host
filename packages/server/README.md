@@ -297,6 +297,131 @@ credential helper it *is* written to that file; `chmod 600` it.
 Artifacts land in `packages/server/dist/pi/pantry-server-{armv6,armv7,arm64}`
 and images are tagged `pantry-server:pi-{armv6,armv7,arm64}`.
 
+## Signed releases
+
+A Pantry Host Pi given away as a gift runs in someone else's home, on their
+network, holding their photos. Whatever can replace `pantry-server` there picks
+what runs as the service user and, through the privileged helper, what runs as
+root. So the update channel is signed end to end, and nothing installs a binary
+it cannot trace back to one key.
+
+Two scripts and one module:
+
+| Where | What |
+|---|---|
+| `scripts/release-keygen.sh` | Generates the signing key. Run once, ever. |
+| `scripts/release-pi.sh` | Builds, hashes and signs release assets. Publishes nothing. |
+| `src/release.rs` | Verifies an asset. Compiled into every binary. |
+| `release-signing-key.pub` | The public half, committed and embedded at build time. |
+
+### The key
+
+The secret half lives at `~/.pantry-host/release-signing-key.key` — deliberately
+outside this repository, so it cannot be committed — protected by a passphrase,
+and **never** copied into an image or given to CI. A signing key reachable by
+anyone who can push a workflow is not a signing key, which is also why releases
+are signed on a trusted machine rather than by a build runner.
+
+```bash
+./scripts/release-keygen.sh      # asks for a passphrase; refuses to overwrite
+git add release-signing-key.pub
+```
+
+Back the secret key up the moment it exists. Every Pi already in the field
+trusts this key *and no other*, because the public half is baked into the binary
+it is running. Losing it means no further update reaches those Pis without
+re-flashing their cards by hand; replacing it means the same. There is no
+revocation list and no second key — that is the cost of a trust anchor small
+enough to audit, and it is worth knowing before rather than after.
+
+Ed25519, not minisign 2's post-quantum SLH-DSA default: 64-byte signatures
+rather than ~7 KB, cheap to verify on an ARMv6 Pi Zero, and verifiable by every
+minisign in circulation — which matters, because the point is that a recipient
+can check a download without our tooling.
+
+### Cutting assets
+
+```bash
+./scripts/release-pi.sh                       # armv6
+./scripts/release-pi.sh --targets armv6,arm64
+./scripts/release-pi.sh --no-build            # sign what's in dist/pi already
+```
+
+Output lands in `dist/release/v<version>/`: each binary, its `.minisig`, a
+`SHA256SUMS` with its own signature, and a copy of the public key. The script
+refuses to run before a key exists, refuses when `Cargo.toml` and
+`package.json` disagree on the version, warns when the tree is dirty (so
+`commit=` would be a fiction), and checks the age of each binary it is about to
+sign — `build:pi` can exit 0 having left a stale artifact behind, and a stale
+binary that gets signed is a signed lie.
+
+It then checks its own work three ways: `minisign -V`, then the verifier **this
+tree builds**, which uses the public key that will be embedded in the binaries
+about to ship. That last one is the valuable one. It catches signing with the
+wrong key, and forgetting to commit a regenerated public key — either of which
+produces updates that no Pi will ever accept.
+
+**The script never tags and never creates a release.** `--upload <tag>` attaches
+assets to a release that already exists and fails if it does not; cutting a
+release is a decision, not a build step.
+
+### What the signature says
+
+Minisign's *trusted comment* is covered by the signature, so it is the only
+metadata worth believing. `release-pi.sh` writes:
+
+```
+artifact=pantry-server version=0.10.2 target=armv6 commit=380b0c7 built=…Z sha256=…
+```
+
+`artifact`, `version` and `target` are required; the rest is metadata, so adding
+a field later cannot invalidate assets already in the wild. This is what lets a
+Pi refuse an old release replayed at it — `ReleaseInfo::is_newer_than` compares
+the version the *publisher signed*, not a file name or a GitHub API response,
+both of which an attacker controls. A valid signature stays valid forever, so
+"signed by us" is never on its own a reason to install something.
+
+### Verifying
+
+Three ways, strongest last:
+
+```bash
+# 1. By hand, with no Pantry Host tooling at all.
+minisign -V -p release-signing-key.pub -m pantry-server-armv6
+
+# 2. Against the published checksums.
+shasum -a 256 -c SHA256SUMS
+
+# 3. Through the same code a Pi runs, against the key embedded in this binary.
+pantry-server --verify-release pantry-server-armv6 pantry-server-armv6.minisig armv6
+```
+
+The third form is the contract, not just the cryptography: it refuses a legacy
+(non-prehashed) signature, a signed artifact that is not the server, a build for
+another target, and anything that is not strictly newer than the running
+version. Give it no target argument to inspect an asset rather than clear it
+for installation. It exits non-zero on any rejection and distinguishes wrong
+bytes, wrong key and wrong format, because those need completely different
+fixes.
+
+### Who verifies, and where this stops
+
+Verification belongs to whoever is about to **install**, never to whoever
+downloaded. When the updater lands, the unprivileged server will fetch an asset
+into its own state directory and ask the root helper to install it; the helper
+re-reads the staged file and calls `release::verify` itself, against the key
+compiled into its own binary. A server that has been taken over can stage
+whatever bytes it likes and gain nothing by it. Moving that check to the
+caller's side would hand such an attacker root — see the threat model at the top
+of `src/privileged.rs`, which is the same one.
+
+Not built yet, deliberately: the download, the atomic swap, the health check and
+rollback, `pantry-update.timer`, the opt-in toggle in `/settings`, and an
+`/api/version` endpoint. Note also that the helper runs with
+`ProtectSystem=strict`, so it cannot write to `/usr/local/lib/pantry-host` until
+that unit gains a `ReadWritePaths=`. And an unattended updater must snapshot the
+database first: the binary migrates in place on first start.
+
 ## Configuration
 
 | Env var | Default | Notes |
@@ -331,6 +456,9 @@ option stays on the table; revisit if profiling shows it matters.
 ## File layout
 
 ```
+release-signing-key.pub   # public half of the release signing key, embedded
+                          # by src/release.rs at compile time (committed;
+                          # the secret half never lives in this repo)
 build.rs                  # emits cargo:rerun-if-changed for everything
                           # under static/ so rust-embed picks up SPA
                           # edits without manual cache invalidation.
@@ -349,6 +477,8 @@ src/
 ├── iso_duration.rs       # PT30M → 30 minutes
 ├── anthropic.rs          # Messages API client + prompt builder
 ├── privileged.rs         # root helper for WiFi + Tailscale changes on the Pi image
+├── release.rs            # verifies a signed release before it may replace a
+│                         # running binary; --verify-release CLI
 ├── routes/
 │   ├── upload.rs         # POST /upload — multipart + variant kickoff
 │   ├── fetch_recipe.rs   # POST /fetch-recipe — fetch + extract + cookware

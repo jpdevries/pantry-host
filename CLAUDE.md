@@ -324,6 +324,8 @@ packages/server/
 │   ├── ingredient_parse.rs   # qty + unit line parser (parseIngredientLine port)
 │   ├── iso_duration.rs       # PT30M → 30 minutes
 │   ├── anthropic.rs          # Messages API client for generateRecipes
+│   ├── privileged.rs         # root helper for WiFi + Tailscale on the Pi image
+│   ├── release.rs            # signed-release verification (--verify-release)
 │   ├── routes/
 │   │   ├── upload.rs         # POST /upload — multipart + variant kickoff
 │   │   └── fetch_recipe.rs   # POST /fetch-recipe — fetch + extract + cookware
@@ -347,6 +349,35 @@ npm run dev:graphql-rs                                 # from repo root
 ```
 
 Configurable via `SQLITE_DB_PATH` (default `./pantry.db`), `GRAPHQL_PORT` (default `4001`), and `RUST_LOG` (default `info`).
+
+### Signed releases
+
+Release assets are signed with minisign (Ed25519) on a trusted machine; the
+public half is `packages/server/release-signing-key.pub`, committed and
+`include_str!`'d into every binary by `src/release.rs`. `scripts/release-pi.sh`
+builds, hashes and signs; `scripts/release-keygen.sh` makes the key, once.
+**Neither tags nor creates a release** — `--upload <tag>` only attaches to one
+that already exists.
+
+Three rules, if you touch this:
+
+1. **The installer verifies, not the downloader.** On the Pi image the
+   unprivileged server stages an asset and the *root helper* re-reads and
+   verifies it against its own embedded key. Moving the check to the caller
+   hands a compromised server root.
+2. **Only the trusted comment is metadata.** File names, URLs, GitHub API
+   responses and HTTP headers are attacker-controlled. Version and target live
+   in the signed comment so a replayed old release can be refused —
+   a signature stays valid forever, so "signed by us" alone is never a reason
+   to install.
+3. **The secret key never enters the repo, an image, or CI.** It lives at
+   `~/.pantry-host/release-signing-key.key`. Every Pi in the field trusts that
+   key and no other, so losing or rotating it strands them — there is no
+   revocation path.
+
+Full workflow and threat model: `packages/server/README.md` → "Signed releases".
+Not built yet: download, atomic swap, health check + rollback,
+`pantry-update.timer`, the `/settings` opt-in, `/api/version`.
 
 ### Schema source of truth
 

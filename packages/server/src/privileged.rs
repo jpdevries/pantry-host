@@ -2,7 +2,7 @@
 //!
 //! On the Pi image the server runs as its own user with no sudo rights and
 //! `NoNewPrivileges`, so nothing it starts can become root. Joining a WiFi
-//! network and linking Tailscale do need root. For those it connects to a Unix
+//! network, linking Tailscale and installing an update do. For those it connects to a Unix
 //! socket that only it can open. systemd starts one short-lived root process
 //! per connection (`pantry-server --privileged-helper`, see
 //! `scripts/pantry-helper@.service`), which reads a single [`Request`], checks
@@ -44,6 +44,9 @@ pub enum Request {
     TailscaleUp { hostname: String },
     /// Serve `http://127.0.0.1:<port>` over HTTPS on the tailnet.
     TailscaleServe { port: u16 },
+    /// Install the release the server has downloaded. Carries nothing: where it
+    /// is and whether it may be installed are not the server's to say.
+    InstallUpdate,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -177,6 +180,16 @@ fn perform(
             eprintln!("tailscale: serving port {port}");
             let target = crate::tailscale::serve_target(*port);
             run(&tools.tailscale, &crate::tailscale::serve_args(&target))
+        }
+        Request::InstallUpdate => {
+            eprintln!("update: starting");
+            // Its own unit, because it needs to write where this one may not,
+            // and because it outlives the server that asked. Don't wait: the
+            // server is about to be stopped.
+            run(
+                &tools.systemctl,
+                &["start", "--no-block", "pantry-update.service"],
+            )
         }
     }
 }
@@ -374,6 +387,22 @@ mod tests {
             f.calls(),
             ["tailscale|serve|--bg|--https=443|http://127.0.0.1:80"]
         );
+    }
+
+    #[test]
+    fn an_update_only_starts_the_unit_and_takes_no_details() {
+        let f = Fakes::new("", "");
+        assert!(f.exchange(&Request::InstallUpdate).0.is_ok());
+        let starts = ["systemctl|start|--no-block|pantry-update.service"];
+        assert_eq!(f.calls(), starts);
+        for input in [
+            r#"{"op":"install_update","path":"/tmp/evil"}"#,
+            r#"{"op":"install_update","version":"9.9.9"}"#,
+        ] {
+            f.raw(input);
+        }
+        // An extra field is either refused or ignored, never acted on.
+        assert!(f.calls().iter().all(|c| c == starts[0]));
     }
 
     #[test]

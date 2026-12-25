@@ -4,6 +4,7 @@ import SettingsPage, { type SettingsAdapter } from '@pantry-host/shared/componen
 import type { SettingKey } from '@pantry-host/shared/settings-schema';
 import { isOwnerRequest } from '@pantry-host/shared/owner-request';
 import DeviceSettings from '@/components/DeviceSettings';
+import SoftwareUpdates from '@/components/SoftwareUpdates';
 
 /** What /api/settings-read answers (minus ?reveal), seeded by the server. */
 type SettingsProps =
@@ -124,6 +125,7 @@ export default function AppSettingsPage({ settings }: { settings?: SettingsProps
       </Head>
       <main id="stage" className="max-sm:min-h-screen">
         <AppSettingsInner initial={settings} />
+        <SoftwareUpdates />
         <DeviceSettings />
       </main>
     </>

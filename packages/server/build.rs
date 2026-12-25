@@ -22,7 +22,21 @@ fn watch(path: &Path) {
     println!("cargo:rerun-if-changed={}", path.display());
 }
 
+/// Which release asset this build is, in `scripts/build-pi.sh`'s names, so the
+/// updater asks for the right one and refuses the others (`release::TARGET`).
+/// Empty for anything else (a Mac, CI), and an empty name never updates itself.
+fn release_target() -> &'static str {
+    match std::env::var("TARGET").as_deref() {
+        Ok("arm-unknown-linux-gnueabihf") => "armv6",
+        Ok("armv7-unknown-linux-gnueabihf") => "armv7",
+        Ok("aarch64-unknown-linux-gnu") => "arm64",
+        _ => "",
+    }
+}
+
 fn main() {
+    println!("cargo:rustc-env=PANTRY_RELEASE_TARGET={}", release_target());
+
     for dir in EMBED_DIRS {
         std::fs::create_dir_all(dir)
             .unwrap_or_else(|e| panic!("failed to create embed dir {dir}: {e}"));

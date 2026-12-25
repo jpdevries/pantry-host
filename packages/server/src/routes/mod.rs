@@ -9,6 +9,7 @@ pub mod recipe_ics;
 pub mod settings;
 pub mod setup;
 pub mod tailscale;
+pub mod update;
 pub mod upload;
 pub mod wifi;
 pub mod wikibooks;

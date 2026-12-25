@@ -12,7 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "multipart"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "net", "fs", "sync"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "net", "fs", "sync", "io-util", "time"] }
 tower-http = { version = "0.6", features = ["cors"] }
 async-graphql = { version = "7", default-features = false, features = ["chrono"] }
 async-graphql-axum = "7"
@@ -50,6 +50,9 @@ mime_guess = "2"
 # cross-build nothing; Minisign is a standard format, so a recipient can check
 # the same asset with the `minisign` CLI and not just take our word for it.
 minisign-verify = "0.3"
+# O_NOFOLLOW, for the root half of an update reading files the server wrote
+# (src/update_apply.rs). Already in the tree through tokio and rusqlite.
+libc = "0.2"
 
 [dev-dependencies]
 # Test-only signer. The release itself is signed on a trusted machine by the

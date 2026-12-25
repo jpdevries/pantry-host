@@ -88,6 +88,10 @@ NPM_VERSION="$(awk -F'"' '/^  "version":/{print $4; exit}' "$REPO_ROOT/package.j
 [ "$CARGO_VERSION" = "$NPM_VERSION" ] \
   || die "version mismatch: packages/server/Cargo.toml says $CARGO_VERSION, package.json says $NPM_VERSION"
 VERSION="${VERSION:-$CARGO_VERSION}"
+# The binary reports the Cargo version whatever it is signed as, and a Pi
+# refuses one that calls itself something else. Bump the manifests instead.
+[ "$VERSION" = "$CARGO_VERSION" ] \
+  || die "--version $VERSION, but this tree builds $CARGO_VERSION: no Pi would install that"
 
 COMMIT="$(git -C "$REPO_ROOT" rev-parse --short HEAD)"
 BUILT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"

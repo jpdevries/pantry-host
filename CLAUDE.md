@@ -324,7 +324,9 @@ packages/server/
 │   ├── ingredient_parse.rs   # qty + unit line parser (parseIngredientLine port)
 │   ├── iso_duration.rs       # PT30M → 30 minutes
 │   ├── anthropic.rs          # Messages API client for generateRecipes
-│   ├── privileged.rs         # root helper for WiFi + Tailscale on the Pi image
+│   ├── privileged.rs         # root helper for WiFi, Tailscale + updates on the Pi image
+│   ├── update.rs             # finds + downloads a newer release (unprivileged)
+│   ├── update_apply.rs       # installs it, or puts the old one back (root)
 │   ├── release.rs            # signed-release verification (--verify-release)
 │   ├── routes/
 │   │   ├── upload.rs         # POST /upload — multipart + variant kickoff
@@ -362,8 +364,8 @@ that already exists.
 Three rules, if you touch this:
 
 1. **The installer verifies, not the downloader.** On the Pi image the
-   unprivileged server stages an asset and the *root helper* re-reads and
-   verifies it against its own embedded key. Moving the check to the caller
+   unprivileged server stages an asset (`src/update.rs`) and *root* verifies it
+   against its own embedded key (`src/update_apply.rs`). Moving the check to the caller
    hands a compromised server root.
 2. **Only the trusted comment is metadata.** File names, URLs, GitHub API
    responses and HTTP headers are attacker-controlled. Version and target live
@@ -375,9 +377,14 @@ Three rules, if you touch this:
    key and no other, so losing or rotating it strands them — there is no
    revocation path.
 
-Full workflow and threat model: `packages/server/README.md` → "Signed releases".
-Not built yet: download, atomic swap, health check + rollback,
-`pantry-update.timer`, the `/settings` opt-in, `/api/version`.
+Full workflow and threat model: `packages/server/README.md` → "Signed releases"
+and "Automatic updates (Pi image)". Two things that bite:
+
+- **The updater replaces only the binary.** Pis in the field keep the systemd units
+  they were flashed with, so a new binary has to work with the old units.
+- **Bump `Cargo.toml`, don't restamp.** Root asks a new binary for its `--version` and
+  refuses one that disagrees with its signature. Keep `--version` working, and keep
+  `/api/version` answering, or no Pi will accept the release.
 
 ### Schema source of truth
 

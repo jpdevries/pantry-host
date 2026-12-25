@@ -248,12 +248,15 @@ sudo rm "/etc/sudoers.d/010_$USER-nopasswd"
 **The privileged helper.** Changing WiFi and linking Tailscale need root. For
 those the server connects to `/run/pantry-helper.sock`, which only it can open,
 and systemd starts one root process for that request
-(`pantry-server --privileged-helper`). It accepts four requests and nothing
-else: list networks, join a network, link Tailscale, and serve the app over
-HTTPS on the tailnet. The server supplies a network name and password, a device
+(`pantry-server --privileged-helper`). It accepts five requests and nothing
+else: list networks, join a network, link Tailscale, serve the app over
+HTTPS on the tailnet, and install the update the server has downloaded. The server supplies a network name and password, a device
 name or a port number. It can't supply a command, an option or a file path. The
 code is `packages/server/src/privileged.rs`, and each request is logged, without
 passwords, in `journalctl -u 'pantry-helper@*'`.
+
+That last one only starts `pantry-update.service`, which decides for itself
+whether the download is a genuine, newer release ([how](../server/README.md#automatic-updates-pi-image)).
 
 A compromised server could still do what those requests do: move the Pi to
 another WiFi network, or start a Tailscale login that an attacker completes. It
@@ -271,12 +274,11 @@ if a file root runs could be changed by anyone else.
 # Back up the recipes and photos (no sudo needed)
 scp -r pi@pantry.local:/var/lib/pantry-host ./pantry-backup
 
-# Install a newer server binary (built with `npm run build:pi armv6`)
-scp packages/server/dist/pi/pantry-server-armv6 pi@pantry.local:
-ssh -t pi@pantry.local 'sudo install -m 0755 pantry-server-armv6 /usr/local/lib/pantry-host/pantry-server.new \
-  && sudo mv /usr/local/lib/pantry-host/pantry-server.new /usr/local/lib/pantry-host/pantry-server \
-  && sudo systemctl restart pantry-server'
+# Install a signed release over SSH (made with packages/server/scripts/release-pi.sh)
+packages/server/scripts/update-pi-by-hand.sh pi@pantry.local packages/server/dist/release/v0.10.2
 ```
+
+Or let it look after itself: Settings → Software updates, off by default.
 
 **Pis flashed from an older image** keep the old layout (server in
 `~/server`, running as the login user with passwordless `sudo`), and a newer

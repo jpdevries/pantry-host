@@ -40,6 +40,18 @@ export default function Summary({
   const [tailscale, setTailscale] = useState<IntegrationState>(initialTailscale);
   const [bluesky, setBluesky] = useState<IntegrationState>(initialBluesky);
 
+  // null: this device can't update itself, so there is nothing to ask.
+  const [autoUpdate, setAutoUpdate] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    api
+      .getUpdateStatus()
+      .then((s) => setAutoUpdate(s.supported ? s.auto : null))
+      .catch(() => {
+        // Leave the question out. It is also on the Settings page.
+      });
+  }, []);
+
   // Re-fetch on mount so navigating Welcome → Tailscale (configure) →
   // Summary shows the fresh state, not the snapshot from App's initial
   // mount. App's fetch is the optimistic first paint; this is the truth.
@@ -92,6 +104,7 @@ export default function Summary({
     setFinishing(true);
     setError(null);
     try {
+      if (autoUpdate !== null) await api.setAutoUpdate(autoUpdate);
       await api.finishSetup();
       window.location.href = '/';
     } catch (e) {
@@ -127,6 +140,27 @@ export default function Summary({
           </li>
         ))}
       </ul>
+      {autoUpdate !== null && (
+        <div className="mt-6 flex items-start gap-3">
+          <input
+            id="auto-update"
+            type="checkbox"
+            checked={autoUpdate}
+            onChange={(e) => setAutoUpdate(e.target.checked)}
+            aria-describedby="auto-update-note"
+            className="mt-1 w-4 h-4 accent-[var(--color-accent)]"
+          />
+          <div>
+            <label htmlFor="auto-update" className="font-medium text-[var(--color-text-primary)]">
+              Keep Pantry Host up to date
+            </label>
+            <p id="auto-update-note" className="mt-0.5 text-sm text-[var(--color-text-secondary)]">
+              Once a day it looks on GitHub for a new version and installs it. Your recipes stay on
+              this device.
+            </p>
+          </div>
+        </div>
+      )}
       {error && (
         <p role="alert" className="mt-4 text-sm text-[var(--color-danger,#dc2626)]">
           {error}

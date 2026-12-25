@@ -1,0 +1,31 @@
+[Unit]
+Description=Install a downloaded Pantry Host update
+Documentation=https://github.com/jpdevries/pantry-host/blob/main/packages/server/README.md
+
+[Service]
+# Started by the privileged helper when pantry-server asks. Runs as root on
+# files a possibly compromised server wrote; what it believes is in
+# packages/server/src/update_apply.rs.
+Type=oneshot
+ExecStart=/usr/local/lib/pantry-host/pantry-server --apply-update
+# Must match GRAPHQL_PORT in pi-image.conf: it asks the new version whether it's up.
+Environment=GRAPHQL_PORT=80
+# /var/lib/pantry-update: the database copy, and how the last update went.
+StateDirectory=pantry-update
+StateDirectoryMode=0755
+# Waits up to 3 minutes for the new version and 3 more for the old one.
+TimeoutStartSec=30min
+Nice=10
+
+# The only two places it changes besides its own.
+ProtectSystem=strict
+ReadWritePaths=/usr/local/lib/pantry-host /var/lib/pantry-host
+# It has no business on the network. The download already happened, as someone else.
+IPAddressDeny=any
+IPAddressAllow=localhost
+# Reading, replacing and handing back files the server owns.
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes

@@ -1,0 +1,21 @@
+#!/bin/sh
+# Start HomeBox with a secret of its own.
+#
+# HomeBox won't start without an API key pepper, and every card made from the
+# same image would share one that was baked in. So the first start creates it, in
+# HomeBox's own data folder. Replacing it only cancels API keys, not logins.
+set -eu
+
+SECRET="${STATE_DIRECTORY:-/var/lib/homebox}/api-key-pepper"
+
+# Too short means a power cut interrupted the write.
+if [ "$(cat "$SECRET" 2>/dev/null | wc -c)" -lt 64 ]; then
+  umask 077
+  head -c 48 /dev/urandom | base64 -w0 > "$SECRET.new"
+  sync "$SECRET.new"
+  mv -f "$SECRET.new" "$SECRET"
+fi
+
+HBOX_AUTH_API_KEY_PEPPER="$(cat "$SECRET")"
+export HBOX_AUTH_API_KEY_PEPPER
+exec /usr/local/lib/homebox/homebox

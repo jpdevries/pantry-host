@@ -17,6 +17,9 @@
 # Optional env:
 #   BINARY_SHA256      — checksum the installed pantry-server must match
 #   SEED_WIFI_SSID, SEED_WIFI_PSK — a first network for the captive-portal image
+#   HOMEBOX_DIR        — HomeBox's homebox.service + homebox-start. When set,
+#                        HOMEBOX_BIN and HOMEBOX_SHA256 name the program and its
+#                        checksum. Unset leaves HomeBox out.
 #   KERNEL_DIR         — staged custom-kernel dir (kernel-pantry.img + kmod/ +
 #                        kernelrelease). When unset (build.sh --no-kernel), the
 #                        image ships the stock Pi OS kernel unchanged.
@@ -59,6 +62,8 @@ SERVICE_USER="pantry-server"
 LIB_DIR="/usr/local/lib/pantry-host"
 # The only place the server can write: database, uploads, settings, caches.
 STATE_DIR="/var/lib/pantry-host"
+# Same idea for HomeBox, when the build includes it (HOMEBOX_DIR).
+HOMEBOX_LIB_DIR="/usr/local/lib/homebox"
 
 [ "$USERNAME" != "$SERVICE_USER" ] || die "USERNAME can't be '$SERVICE_USER': the server runs as that account"
 
@@ -413,6 +418,29 @@ fi
 log "cleaning apt caches"
 chroot "$MOUNT_ROOT" /bin/bash -c "apt-get clean" 2>/dev/null || true
 rm -rf "$MOUNT_ROOT/var/lib/apt/lists/"* 2>/dev/null || true
+
+# HomeBox (optional) ----------------------------------------------------------
+# A second app beside Pantry Host, on port 7745. It shares nothing with it: its
+# own account, data folder and unit. Pantry Host's updater doesn't touch it.
+# Installed only now, because the package steps above need the free space.
+if [ -n "${HOMEBOX_DIR:-}" ]; then
+  log "installing HomeBox"
+  # No login, no sudo, no other groups. The login user is left out of its group,
+  # because the data folder also holds the owner's password hashes.
+  chroot "$MOUNT_ROOT" /bin/bash -euc '
+    useradd --system --user-group --no-create-home --home-dir /var/lib/homebox \
+      --shell /usr/sbin/nologin homebox
+    [ "$(id -nG homebox)" = homebox ]
+  '
+  install -d -m 0755 "$MOUNT_ROOT$HOMEBOX_LIB_DIR"
+  install -m 0755 "$HOMEBOX_BIN" "$MOUNT_ROOT$HOMEBOX_LIB_DIR/homebox"
+  echo "$HOMEBOX_SHA256  $MOUNT_ROOT$HOMEBOX_LIB_DIR/homebox" | sha256sum -c --quiet - \
+    || die "homebox was corrupted on its way into the image"
+  install -m 0755 "$HOMEBOX_DIR/homebox-start" "$MOUNT_ROOT$HOMEBOX_LIB_DIR/homebox-start"
+  install -m 0644 "$HOMEBOX_DIR/homebox.service" "$MOUNT_ROOT/etc/systemd/system/homebox.service"
+  ln -sf /etc/systemd/system/homebox.service \
+    "$MOUNT_ROOT/etc/systemd/system/multi-user.target.wants/homebox.service"
+fi
 
 # Done with chroot mounts.
 umount "$MOUNT_ROOT/dev/pts"
@@ -834,6 +862,13 @@ After=pantry-wifi-portal.service
 Wants=pantry-wifi-portal.service
 PORTALDROP
 
+  # HomeBox waits too. The hotspot has no password, and until the owner signs up
+  # anyone who can reach HomeBox can create the first account.
+  if [ -n "${HOMEBOX_DIR:-}" ]; then
+    install -D -m 0644 "$MOUNT_ROOT/etc/systemd/system/pantry-server.service.d/wifi-portal.conf" \
+      "$MOUNT_ROOT/etc/systemd/system/homebox.service.d/wifi-portal.conf"
+  fi
+
   # NM reads extra dnsmasq config for shared-mode APs from this dir; the daemon
   # writes the captive `address=/#/10.42.0.1` rule into it at runtime.
   install -d -m 755 "$MOUNT_ROOT/etc/NetworkManager/dnsmasq-shared.d"
@@ -927,7 +962,9 @@ chown -R "$USER_UID:$USER_GID" "$MOUNT_ROOT/home/$USERNAME"
 # Nothing root runs may be writable by anyone else, or that account is root too.
 # Check the finished image, so a later change to this script can't undo it.
 log "checking that only root can change what root runs"
-LOOSE="$(find "$MOUNT_ROOT$LIB_DIR" "$MOUNT_ROOT/usr/local" "$MOUNT_ROOT/usr/local/lib" \
+HOMEBOX_PATHS=()
+[ -z "${HOMEBOX_DIR:-}" ] || HOMEBOX_PATHS=( "$MOUNT_ROOT$HOMEBOX_LIB_DIR" )
+LOOSE="$(find "$MOUNT_ROOT$LIB_DIR" "${HOMEBOX_PATHS[@]}" "$MOUNT_ROOT/usr/local" "$MOUNT_ROOT/usr/local/lib" \
   "$MOUNT_ROOT/etc/systemd/system" "$MOUNT_ROOT/etc/sudoers.d" -maxdepth 1 \
   ! -type l \( ! -uid 0 -o -perm /022 \))"
 [ -z "$LOOSE" ] || die "not root-owned, or writable by others: $LOOSE"

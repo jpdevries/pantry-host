@@ -1,0 +1,49 @@
+[Unit]
+Description=HomeBox home inventory
+Documentation=https://homebox.software
+After=network.target
+
+[Service]
+Type=simple
+User=homebox
+Group=homebox
+# The only place HomeBox can write: its database, attachments and API key secret.
+StateDirectory=homebox
+StateDirectoryMode=0750
+UMask=0027
+WorkingDirectory=/var/lib/homebox
+ExecStart=/usr/local/lib/homebox/homebox-start
+Restart=on-failure
+RestartSec=5s
+
+Environment=HBOX_MODE=production
+Environment=HBOX_WEB_PORT=7745
+Environment=HBOX_STORAGE_CONN_STRING=file:///var/lib/homebox?no_tmp_dir=true
+Environment=HBOX_STORAGE_PREFIX_PATH=attachments
+Environment="HBOX_DATABASE_SQLITE_PATH=/var/lib/homebox/homebox.db?_pragma=busy_timeout=2000&_pragma=journal_mode=WAL&_fk=1&_time_format=sqlite"
+# The default 10 s cuts off big photos and backup downloads on slow WiFi.
+Environment=HBOX_WEB_READ_TIMEOUT=10m
+Environment=HBOX_WEB_WRITE_TIMEOUT=10m
+# Don't tell the owner about releases they have no way to install.
+Environment=HBOX_OPTIONS_GITHUB_RELEASE_CHECK=false
+# Its log names every request, in color codes the journal can't show. Keep the
+# problems, spare the SD card the rest.
+Environment=HBOX_LOG_LEVEL=warn
+Environment=HBOX_LOG_FORMAT=json
+# Settings for this one device, e.g. HBOX_OPTIONS_ALLOW_REGISTRATION=false.
+EnvironmentFile=-/etc/homebox.env
+
+# The image has no swap. Collect garbage before the board runs short, and if it
+# does anyway, lose HomeBox rather than Pantry Host.
+Environment=GOMEMLIMIT=350MiB
+OOMScoreAdjust=500
+Nice=10
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

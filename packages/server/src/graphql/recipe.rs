@@ -182,6 +182,13 @@ impl Recipe {
     }
 
     /// Recursively unfurls sub-recipe ingredients for grocery-list use.
+    ///
+    /// The recipe index asks for this on every recipe at once ("Ingredients
+    /// on hand"), so it runs a title lookup per ingredient line: about 2,000
+    /// in a kitchen of 200 recipes. Two things keep that cheap on a Pi Zero:
+    /// the lookup goes through `idx_recipes_title_lower` (without it each
+    /// one reads the whole recipes table), and the statements are prepared
+    /// once per connection, not once per line.
     async fn grocery_ingredients(
         &self,
         ctx: &Context<'_>,
@@ -189,21 +196,20 @@ impl Recipe {
         let pool = ctx.data::<Pool>()?;
         let recipe_id = self.id.clone();
         db::with_conn(pool, move |conn| {
-            let mut stmt = conn.prepare(
+            let mut lines_stmt = conn.prepare_cached(
                 "SELECT * FROM recipe_ingredients WHERE recipe_id = ?1 ORDER BY sort_order, id",
             )?;
-            let rows: Vec<RecipeIngredientRow> = stmt
+            let rows: Vec<RecipeIngredientRow> = lines_stmt
                 .query_map(params![recipe_id], RecipeIngredientRow::from_row)?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut name_stmt = conn.prepare_cached(
+                "SELECT id FROM recipes WHERE lower(title) = ?1 AND id != ?2 LIMIT 1",
+            )?;
 
             let mut expanded: Vec<RecipeIngredient> = Vec::new();
             for row in rows {
                 let mut sub_recipe_id = row.source_recipe_id.clone();
                 if sub_recipe_id.is_none() {
-                    let mut name_stmt = conn.prepare(
-                        "SELECT id FROM recipes
-                         WHERE lower(title) = ?1 AND id != ?2 LIMIT 1",
-                    )?;
                     let lookup = name_stmt.query_row(
                         params![row.ingredient_name.to_lowercase(), recipe_id],
                         |r| r.get::<_, String>(0),
@@ -213,10 +219,7 @@ impl Recipe {
                     }
                 }
                 if let Some(sub_id) = sub_recipe_id {
-                    let mut sub_stmt = conn.prepare(
-                        "SELECT * FROM recipe_ingredients WHERE recipe_id = ?1 ORDER BY sort_order, id",
-                    )?;
-                    let sub_rows: Vec<RecipeIngredientRow> = sub_stmt
+                    let sub_rows: Vec<RecipeIngredientRow> = lines_stmt
                         .query_map(params![sub_id], RecipeIngredientRow::from_row)?
                         .collect::<rusqlite::Result<Vec<_>>>()?;
                     for sub in sub_rows {

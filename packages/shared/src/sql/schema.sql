@@ -75,6 +75,12 @@ CREATE TABLE IF NOT EXISTS recipes (
 CREATE INDEX IF NOT EXISTS idx_recipes_kitchen ON recipes(kitchen_id);
 CREATE INDEX IF NOT EXISTS idx_recipes_slug    ON recipes(slug) WHERE slug IS NOT NULL;
 
+-- Sub-recipe lookup by title. groceryIngredients runs it once per ingredient
+-- line, and the recipe index asks for every recipe at once; without this each
+-- lookup reads the whole recipes table. With the id column, SQLite builds that
+-- can cover a query from an expression index never touch the table at all.
+CREATE INDEX IF NOT EXISTS idx_recipes_title_lower ON recipes(lower(title), id);
+
 CREATE TABLE IF NOT EXISTS cookware (
   id          TEXT PRIMARY KEY,
   name        TEXT NOT NULL,

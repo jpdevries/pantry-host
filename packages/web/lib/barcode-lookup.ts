@@ -78,15 +78,13 @@ const unitMap: Record<string, string> = {
 };
 
 export async function lookupBarcode(code: string): Promise<BarcodeResult> {
-  const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(), 8_000);
   const coreFields = 'product_name,brands,categories_tags,quantity,product_quantity,product_quantity_unit';
   const metaFields = OFF_METADATA_FIELDS.join(',');
   const response = await fetch(
     `https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(code)}.json?fields=${coreFields},${metaFields}`,
-    { signal: ac.signal },
+    // Covers the body too, so a response that stalls midway also ends.
+    { signal: AbortSignal.timeout(8_000) },
   );
-  clearTimeout(timer);
 
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   const data = await response.json() as {

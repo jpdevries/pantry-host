@@ -184,4 +184,46 @@ describe('recipes CRUD', () => {
       'Apple Pie',
     ]);
   });
+
+  // The recipe index asks for groceryIngredients on every recipe at once
+  // ("Ingredients on hand"), so the resolver's title lookup is on a hot path.
+  it('unfurls a sub-recipe named by title into groceryIngredients', async () => {
+    // Created before the dough exists, so the line carries no recipe link and
+    // the resolver has to find "Pizza Dough" by its title, whatever the case.
+    const { createRecipe: pizza } = await gql<{ createRecipe: { id: string } }>(CREATE, {
+      title: 'Margherita Pizza',
+      instructions: 'Stretch, top, bake',
+      ingredients: [
+        { ingredientName: 'pizza dough', quantity: 2 },
+        { ingredientName: 'flour', quantity: 0.5, unit: 'cup' },
+        { ingredientName: 'mozzarella', quantity: 8, unit: 'oz' },
+      ],
+    });
+    await gql(CREATE, {
+      title: 'Pizza Dough',
+      instructions: 'Mix, rest',
+      ingredients: [
+        { ingredientName: 'Flour', quantity: 1, unit: 'cup' },
+        { ingredientName: 'yeast', quantity: 1, unit: 'tsp' },
+      ],
+    });
+
+    const { recipes } = await gql<{
+      recipes: {
+        id: string;
+        groceryIngredients: { ingredientName: string; quantity: number | null; unit: string | null }[];
+      }[];
+    }>(`{ recipes { id groceryIngredients { ingredientName quantity unit } } }`);
+    const lines = recipes.find((r) => r.id === pizza.id)!.groceryIngredients;
+    // The dough line is replaced by the dough's own lines, scaled by 2, and
+    // its flour is added to the pizza's own flour.
+    assert.deepEqual(
+      lines.map((l) => [l.ingredientName.toLowerCase(), l.quantity, l.unit]),
+      [
+        ['flour', 2.5, 'cup'],
+        ['yeast', 2, 'tsp'],
+        ['mozzarella', 8, 'oz'],
+      ],
+    );
+  });
 });

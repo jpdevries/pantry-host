@@ -11,14 +11,23 @@ import { apiUrl } from './apiUrl';
 const GQL_TIMEOUT = 4000;
 const GQL_TIMEOUT_LONG = 60000;
 
+export interface GqlOptions {
+  /** Timeout in ms, for the few queries that are heavy by design (one that
+   * reads every recipe's ingredient lines takes seconds on a Pi Zero). The
+   * default stays short so an unreachable server is noticed quickly. */
+  timeout?: number;
+}
+
 export async function gql<T = unknown>(
   query: string,
   variables?: Record<string, unknown>,
+  options?: GqlOptions,
 ): Promise<T> {
   let res: Response;
   const isMutation = query.trimStart().startsWith('mutation');
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), isMutation ? GQL_TIMEOUT_LONG : GQL_TIMEOUT);
+  const timeout = options && options.timeout ? options.timeout : isMutation ? GQL_TIMEOUT_LONG : GQL_TIMEOUT;
+  const timer = setTimeout(() => controller.abort(), timeout);
   try {
     res = await fetch(apiUrl('/graphql'), {
       method: 'POST',

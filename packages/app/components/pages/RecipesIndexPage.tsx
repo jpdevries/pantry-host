@@ -108,7 +108,9 @@ export default function RecipesIndexPage({ initialData, query }: Props) {
     if (!onHandOnly) return;
     let stale = false;
     setReadinessFailed(false);
-    gql<RecipeReadinessData>(RECIPE_READINESS_QUERY, { kitchenSlug: kitchen })
+    // Every recipe's ingredient lines plus the pantry: a few hundred KB, and
+    // seconds of work on a Pi Zero, so it gets longer than the default 4 s.
+    gql<RecipeReadinessData>(RECIPE_READINESS_QUERY, { kitchenSlug: kitchen }, { timeout: 20000 })
       .then((d) => {
         cacheSet(readinessCacheKey, d);
         if (!stale) setReadiness(recipeReadiness(d));

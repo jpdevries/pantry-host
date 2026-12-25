@@ -149,6 +149,31 @@ mod tests {
         apply_schema(&conn).unwrap();
     }
 
+    /// `groceryIngredients` looks a recipe up by title once per ingredient
+    /// line. A database made before the index existed has to get it on the
+    /// next boot, and the lookup has to be answered from it: a table scan
+    /// here is what made "Ingredients on hand" time out on a Pi Zero.
+    #[test]
+    fn title_lookup_uses_its_index_on_a_pre_existing_database() {
+        let conn = Connection::open_in_memory().unwrap();
+        apply_schema(&conn).unwrap();
+        conn.execute_batch("DROP INDEX idx_recipes_title_lower").unwrap();
+
+        apply_schema(&conn).unwrap();
+        let plan: String = conn
+            .query_row(
+                "EXPLAIN QUERY PLAN
+                 SELECT id FROM recipes WHERE lower(title) = ?1 AND id != ?2 LIMIT 1",
+                ["pizza dough", "x"],
+                |r| r.get(3),
+            )
+            .unwrap();
+        assert!(
+            plan.contains("INDEX idx_recipes_title_lower"),
+            "expected the title index, got: {plan}"
+        );
+    }
+
     #[test]
     fn fresh_database_needs_no_migration() {
         let conn = Connection::open_in_memory().unwrap();

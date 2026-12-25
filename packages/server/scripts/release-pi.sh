@@ -96,6 +96,11 @@ if ! git -C "$REPO_ROOT" diff --quiet HEAD -- 2>/dev/null; then
   echo "         not describe what is about to be signed." >&2
 fi
 
+# The bare base64 line of the public key, as it appears verbatim in any binary
+# that embedded it.
+PUBKEY_B64="$(awk 'NR==2' "$PUBLIC_KEY")"
+[ -n "$PUBKEY_B64" ] || die "could not read the public key from $PUBLIC_KEY"
+
 OUT_DIR="$SERVER_DIR/dist/release/v$VERSION"
 mkdir -p "$OUT_DIR"
 
@@ -128,6 +133,16 @@ for target in "${TARGET_LIST[@]}"; do
     age=$(( $(date +%s) - $(stat -f %m "$src" 2>/dev/null || stat -c %Y "$src") ))
     (( age < 3600 )) || die "$src is ${age}s old — the build did not refresh it"
   fi
+
+  # The binary must embed the very key we are about to sign with. src/release.rs
+  # bakes release-signing-key.pub in at compile time, so one built before the key
+  # was generated — or against a different key — ships unable to verify any
+  # update at all. Nothing downstream catches that: such a binary installs and
+  # runs perfectly and only fails the first time an update arrives, on a Pi in
+  # someone else's house.
+  grep -aqF "$PUBKEY_B64" "$src" || die "$src does not embed the current release signing key.
+  It was built before the key existed, or against a different one. Rebuild it
+  (drop --no-build) — signing this would publish an update no Pi can check."
 
   dest="$OUT_DIR/pantry-server-$target"
   cp "$src" "$dest"

@@ -355,6 +355,14 @@ refuses to run before a key exists, refuses when `Cargo.toml` and
 sign — `build:pi` can exit 0 having left a stale artifact behind, and a stale
 binary that gets signed is a signed lie.
 
+It also refuses to sign a binary that does not **embed the key about to sign
+it**. `src/release.rs` bakes `release-signing-key.pub` in at compile time, so a
+binary built before the key existed — or against a different one — ships unable
+to verify any update at all. Nothing downstream catches that: such a binary
+installs and runs perfectly, and only fails the first time an update arrives, on
+a Pi in someone else's house. The check is a literal search for the public key's
+base64 line in the binary, and it runs before minisign asks for a passphrase.
+
 It then checks its own work three ways: `minisign -V`, then the verifier **this
 tree builds**, which uses the public key that will be embedded in the binaries
 about to ship. That last one is the valuable one. It catches signing with the

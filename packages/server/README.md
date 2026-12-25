@@ -6,7 +6,7 @@ server talk to — *plus* the side endpoints that live on the same port
 *plus* the React frontend itself, baked into the binary:
 
 - `POST /upload` — multipart image upload + UUID rename + background
-  variant pipeline (3 widths × {WebP, JPEG q80, grayscale JPEG q80},
+  variant pipeline (3 widths × {JPEG q80, grayscale JPEG q80},
   16:9 center-crop, GIFs preserved as-is). Variant generation runs on
   a tokio blocking thread behind a semaphore so two concurrent uploads
   can't OOM a 1 GB Pi 3. Configure with `UPLOADS_DIR` and

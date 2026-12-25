@@ -1,7 +1,7 @@
 //! Sync image-processing helpers. Always invoked from
 //! `tokio::task::spawn_blocking` because decode + resize + encode is CPU-bound
 //! and would otherwise stall the tokio worker. Mirrors the Node
-//! `lib/image-server.ts` contract — same filenames, same widths, same 9
+//! `lib/image-server.ts` contract — same filenames, same widths, same 6
 //! variants per upload (skipping GIFs).
 
 use std::path::Path;
@@ -16,14 +16,24 @@ fn height_for(width: u32) -> u32 {
     (width as f64 * 9.0 / 16.0).round() as u32
 }
 
-/// Decode `input`, then for each variant width write three files into
+/// Decode `input`, then for each variant width write two files into
 /// `uploads_dir`:
 ///
-/// - `{uuid}-{w}.webp` — pure-Rust WebP encoder (via the `image` crate's webp
-///   feature). Roughly libwebp-default quality.
 /// - `{uuid}-{w}.jpg` — JPEG quality 80.
 /// - `{uuid}-{w}-gray.jpg` — grayscale JPEG quality 80, for `@media (monochrome)`
 ///   / e-ink rendering.
+///
+/// **No WebP variant is written, deliberately.** `image-webp` — the pure-Rust
+/// encoder behind the `image` crate's `webp` feature — supports *lossless*
+/// encoding only; its `EncoderParams` has no quality setting to turn down. On a
+/// photograph that makes the WebP several times larger than the JPEG it was
+/// meant to beat: measured on a Pi Zero W, 118,082 B for `-400.webp` against
+/// 20,819 B for `-400.jpg`, where sharp's lossy q80 managed 13,706 B. Because
+/// `<picture>` lists the WebP source first, every modern browser then fetched
+/// the *largest* file on offer. Restoring WebP needs a lossy encoder — libwebp
+/// bindings, which would add a C dependency to the ARMv6 cross-build — not a
+/// quality argument. See `ResponsiveImage.tsx`, which no longer emits the
+/// `image/webp` source; writing the files again without that would be inert.
 ///
 /// Skips widths greater than `2 * original_width` to avoid heavy upscaling.
 /// Skips entirely for GIFs (preserves animation; matches sharp's behavior).
@@ -56,7 +66,6 @@ pub fn process_uploaded_image(
         }
         let h = height_for(w);
         let resized = img.resize_to_fill(w, h, FilterType::Triangle);
-        write_webp(&resized, &uploads_dir.join(format!("{uuid}-{w}.webp")))?;
         write_jpeg(&resized, &uploads_dir.join(format!("{uuid}-{w}.jpg")), 80)?;
         let gray = resized.grayscale();
         write_jpeg(&gray, &uploads_dir.join(format!("{uuid}-{w}-gray.jpg")), 80)?;
@@ -74,11 +83,6 @@ fn write_jpeg(img: &image::DynamicImage, path: &Path, quality: u8) -> anyhow::Re
     let mut writer = std::io::BufWriter::new(file);
     let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut writer, quality);
     enc.encode_image(img)?;
-    Ok(())
-}
-
-fn write_webp(img: &image::DynamicImage, path: &Path) -> anyhow::Result<()> {
-    img.save_with_format(path, image::ImageFormat::WebP)?;
     Ok(())
 }
 
@@ -122,17 +126,22 @@ mod tests {
     }
 
     #[test]
-    fn process_real_jpeg_generates_nine_variants() {
+    fn process_real_jpeg_generates_six_variants() {
         let dir = tempdir();
         let input_path = dir.join("source.jpg");
         write_test_jpeg(&input_path, 2000, 1500);
         process_uploaded_image(&input_path, &dir, "abc").expect("process");
         for w in [400, 800, 1200] {
-            assert!(dir.join(format!("abc-{w}.webp")).exists(), "{w}.webp missing");
             assert!(dir.join(format!("abc-{w}.jpg")).exists(), "{w}.jpg missing");
             assert!(
                 dir.join(format!("abc-{w}-gray.jpg")).exists(),
                 "{w}-gray.jpg missing"
+            );
+            // Regression guard: lossless WebP is larger than the JPEG it would
+            // shadow in `<picture>`, so the pipeline must not write one.
+            assert!(
+                !dir.join(format!("abc-{w}.webp")).exists(),
+                "{w}.webp written — see the note on write_jpeg; WebP must stay off"
             );
         }
     }
@@ -144,9 +153,9 @@ mod tests {
         // 300×225 source. 2× = 600 → 400 emitted, 800 + 1200 skipped.
         write_test_jpeg(&input_path, 300, 225);
         process_uploaded_image(&input_path, &dir, "tiny").expect("process");
-        assert!(dir.join("tiny-400.webp").exists());
-        assert!(!dir.join("tiny-800.webp").exists());
-        assert!(!dir.join("tiny-1200.webp").exists());
+        assert!(dir.join("tiny-400.jpg").exists());
+        assert!(!dir.join("tiny-800.jpg").exists());
+        assert!(!dir.join("tiny-1200.jpg").exists());
     }
 
     #[test]
@@ -155,7 +164,7 @@ mod tests {
         let input_path = dir.join("source.gif");
         std::fs::write(&input_path, b"GIF89a").unwrap();
         process_uploaded_image(&input_path, &dir, "anim").expect("process");
-        assert!(!dir.join("anim-400.webp").exists());
+        assert!(!dir.join("anim-400.jpg").exists());
     }
 
     fn tempdir() -> std::path::PathBuf {

@@ -41,8 +41,8 @@ async function main() {
     const dotIndex = filename.lastIndexOf('.');
     const uuid = filename.substring(0, dotIndex);
 
-    // Check if variants already exist (look for the 800w webp as indicator)
-    const variantCheck = path.join(UPLOADS_DIR, `${uuid}-800.webp`);
+    // Check if variants already exist (look for the 800w JPEG as indicator)
+    const variantCheck = path.join(UPLOADS_DIR, `${uuid}-800.jpg`);
     try {
       await fs.access(variantCheck);
       console.log(`  ✓ ${filename} — variants exist, skipping`);

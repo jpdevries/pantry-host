@@ -38,7 +38,8 @@ cp "$SCRIPT_DIR"/pantry-update.service "$SCRIPT_DIR"/pantry-update-recover.servi
 echo "==> sending $(basename "$RELEASE") to $HOST"
 # One login for both steps.
 CONTROL=(-o ControlMaster=auto -o "ControlPath=$STAGE/ssh" -o ControlPersist=5m)
-tar -C "$STAGE" --exclude ssh -cf - . \
+# Without the Mac-only extras, which Linux tar complains about.
+COPYFILE_DISABLE=1 tar --no-xattrs -C "$STAGE" --exclude ssh -cf - . \
   | ssh "${CONTROL[@]}" "$HOST" 'rm -rf pantry-update && mkdir pantry-update && tar -xf - -C pantry-update'
 echo "==> installing"
 ssh -t "${CONTROL[@]}" "$HOST" "sudo sh pantry-update/on-pi-install.sh $HASH; code=\$?; rm -rf pantry-update; exit \$code"

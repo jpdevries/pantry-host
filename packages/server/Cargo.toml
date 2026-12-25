@@ -45,6 +45,18 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 # the dir before `cargo build --release`.
 rust-embed = { version = "8", default-features = false, features = ["interpolate-folder-path", "include-exclude"] }
 mime_guess = "2"
+# Verifying a signed release before it is allowed to replace a running binary
+# (src/release.rs). Zero transitive dependencies and pure Rust, so it costs the
+# cross-build nothing; Minisign is a standard format, so a recipient can check
+# the same asset with the `minisign` CLI and not just take our word for it.
+minisign-verify = "0.3"
+
+[dev-dependencies]
+# Test-only signer. The release itself is signed on a trusted machine by the
+# `minisign` CLI, never here, but the round-trip tests in src/release.rs need to
+# produce real signatures, and checking our verifier against the reference
+# implementation is the point. Costs ~19 crates, none of which ship.
+minisign = "0.11"
 
 # [profile.release] lives at the workspace root (../../Cargo.toml). Cargo
 # ignores per-package profile blocks in a workspace.

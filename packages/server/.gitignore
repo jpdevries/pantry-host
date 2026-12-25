@@ -1,1 +1,8 @@
 /target
+
+# Release signing. The SECRET key lives outside this repository entirely
+# (~/.pantry-host/release-signing-key.key by default) so it cannot be committed
+# at all; this is a second line of defence for a copy left here by mistake.
+# release-signing-key.pub is the PUBLIC half and is meant to be committed.
+*.key
+!release-signing-key.pub

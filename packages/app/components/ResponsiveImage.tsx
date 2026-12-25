@@ -11,8 +11,13 @@ interface ResponsiveImageProps {
 /**
  * Renders a responsive `<picture>` element for local uploads with:
  *   1. Grayscale JPEG source for @media (monochrome) — e-ink/monochrome displays
- *   2. WebP source for modern browsers
- *   3. JPEG fallback <img> with srcset
+ *   2. JPEG <img> with srcset
+ *
+ * No WebP source: the Rust upload pipeline has no lossy WebP encoder, and its
+ * lossless output ran several times larger than the JPEG it would shadow here
+ * (a matched <source> that wins selection is never re-evaluated against the
+ * <img>, so the browser simply fetched the bigger file). See
+ * `packages/server/src/image.rs`.
  *
  * External URLs (not starting with /uploads/) render as a plain <img>.
  * All images include width/height attributes to prevent layout shift (CLS).
@@ -48,13 +53,7 @@ export default function ResponsiveImage({
         srcSet={responsive.graySrcSet}
         sizes={sizes}
       />
-      {/* Modern browsers get WebP */}
-      <source
-        type="image/webp"
-        srcSet={responsive.webpSrcSet}
-        sizes={sizes}
-      />
-      {/* JPEG fallback with srcset for older browsers */}
+      {/* Everything else gets JPEG */}
       <img
         src={responsive.fallbackSrc}
         srcSet={responsive.jpegSrcSet}

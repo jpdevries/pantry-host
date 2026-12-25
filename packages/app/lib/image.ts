@@ -14,8 +14,12 @@ function heightFor(width: number): number {
 /**
  * Derive responsive image props from a photoUrl.
  *
- * Returns srcset strings for WebP, JPEG, and grayscale JPEG variants,
- * or null if the URL is external (not a local upload).
+ * Returns srcset strings for the JPEG and grayscale JPEG variants, or null if
+ * the URL is external (not a local upload).
+ *
+ * There is no WebP srcset: the Rust upload pipeline cannot encode lossy WebP
+ * (see `packages/server/src/image.rs`), and its lossless output was several
+ * times larger than the JPEG, so the variant is no longer generated or served.
  */
 export function getResponsiveProps(photoUrl: string) {
   if (!photoUrl.startsWith('/uploads/')) return null;
@@ -27,10 +31,6 @@ export function getResponsiveProps(photoUrl: string) {
   if (dotIndex < 0) return null;
   const uuid = basename.substring(0, dotIndex);
 
-  const webpSrcSet = VARIANT_WIDTHS
-    .map((w) => `/uploads/${uuid}-${w}.webp ${w}w`)
-    .join(', ');
-
   const jpegSrcSet = VARIANT_WIDTHS
     .map((w) => `/uploads/${uuid}-${w}.jpg ${w}w`)
     .join(', ');
@@ -40,7 +40,6 @@ export function getResponsiveProps(photoUrl: string) {
     .join(', ');
 
   return {
-    webpSrcSet,
     jpegSrcSet,
     graySrcSet,
     // Largest variant dimensions (for width/height attributes to prevent CLS)

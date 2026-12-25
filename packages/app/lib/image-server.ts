@@ -77,10 +77,6 @@ export async function processUploadedImage(
     });
 
     await Promise.all([
-      // WebP
-      resized.clone().webp({ quality: 80 }).toFile(
-        path.join(uploadsDir, `${uuid}-${width}.webp`),
-      ),
       // JPEG
       resized.clone().jpeg({ quality: 80 }).toFile(
         path.join(uploadsDir, `${uuid}-${width}.jpg`),

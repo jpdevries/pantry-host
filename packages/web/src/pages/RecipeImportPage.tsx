@@ -1644,7 +1644,10 @@ function RecipeAPITab({ navigate }: { navigate: ReturnType<typeof useNavigate> }
           <input
             id="recipe-api-key-input"
             type="password"
-            autoComplete="off"
+            // An API key, not a password: browsers ignore "off" here and may offer to
+            // make up a password or fill in a saved one.
+            autoComplete="one-time-code"
+            data-1p-ignore
             spellCheck={false}
             value={keyInput}
             onChange={(e) => setKeyInput(e.target.value)}

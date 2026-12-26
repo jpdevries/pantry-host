@@ -483,7 +483,10 @@ function SettingField({
           pattern={def.pattern}
           title={def.patternTitle}
           aria-describedby={descId}
-          autoComplete="off"
+          // An API key, not a password: browsers ignore "off" here and may offer to
+          // make up a password or fill in a saved one.
+          autoComplete={def.kind === 'secret' ? 'one-time-code' : 'off'}
+          data-1p-ignore={def.kind === 'secret' ? true : undefined}
           spellCheck={false}
           className="field-input w-full pr-10"
         />

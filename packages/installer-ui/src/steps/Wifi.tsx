@@ -257,7 +257,8 @@ export default function Wifi() {
               value={psk}
               onChange={(e) => setPsk(e.target.value)}
               placeholder="Password (leave blank for an open network)"
-              autoComplete="off"
+              // Browsers ignore "off" here and may offer to make up a new password.
+              autoComplete="current-password"
               disabled={busy}
               className="rounded border border-[var(--color-border-card)] bg-[var(--color-bg-body)] px-3 py-2 text-[var(--color-text-primary)] placeholder:text-[var(--color-text-secondary)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent)]"
             />

@@ -88,6 +88,9 @@ pub struct Status {
     pub reason: Option<String>,
     pub version: &'static str,
     pub auto: bool,
+    /// Whether the owner has answered yet, on or off. Setup suggests "on" only
+    /// until they have.
+    pub auto_chosen: bool,
     #[serde(flatten)]
     pub phase: Phase,
     pub last: Option<LastUpdate>,
@@ -133,6 +136,7 @@ pub fn status(state: &AppState) -> Status {
         reason: support.err(),
         version: RUNNING,
         auto: is_auto(state),
+        auto_chosen: read_overrides(state).contains_key(AUTO_KEY),
         phase: phase.clone(),
         last,
     }

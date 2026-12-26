@@ -281,7 +281,8 @@ scp -r pi@pantry.local:/var/lib/pantry-host ./pantry-backup
 packages/server/scripts/update-pi-by-hand.sh pi@pantry.local packages/server/dist/release/v0.10.2
 ```
 
-Or let it look after itself: Settings → Software updates, off by default.
+Or let it look after itself: the last step of setup has this ticked, and it can be
+changed under Settings → Software updates.
 
 **Pis flashed from an older image** keep the old layout (server in
 `~/server`, running as the login user with passwordless `sudo`), and a newer

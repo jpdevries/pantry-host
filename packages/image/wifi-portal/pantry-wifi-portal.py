@@ -958,7 +958,7 @@ def render_portal(error=None):
       <div class="open-note enhanced" id="open-note" hidden><span class="oi">{SVG_WIFI}</span><span>Open network — no password needed.</span></div>
       <div class="field pw" id="psk-field">
         <label for="net-psk">Password</label>
-        <input type="password" id="net-psk" name="psk" autocomplete="off" placeholder="Network password">
+        <input type="password" id="net-psk" name="psk" autocomplete="current-password" placeholder="Network password">
         <button type="button" class="toggle" id="pw-toggle" aria-label="Show password"></button>
       </div>
       <button type="submit" class="btn btn-primary btn-row" id="connect-btn">Connect</button>

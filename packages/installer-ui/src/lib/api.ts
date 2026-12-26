@@ -52,6 +52,8 @@ export interface WifiNetwork {
 export interface UpdateStatus {
   supported: boolean;
   auto: boolean;
+  /** False until the owner has turned it on or off. */
+  autoChosen: boolean;
 }
 
 export const api = {

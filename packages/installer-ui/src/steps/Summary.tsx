@@ -46,7 +46,8 @@ export default function Summary({
   useEffect(() => {
     api
       .getUpdateStatus()
-      .then((s) => setAutoUpdate(s.supported ? s.auto : null))
+      // On unless the owner has already said no: setup can be opened again.
+      .then((s) => setAutoUpdate(s.supported ? s.auto || !s.autoChosen : null))
       .catch(() => {
         // Leave the question out. It is also on the Settings page.
       });

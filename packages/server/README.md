@@ -424,11 +424,12 @@ such an attacker root. See the next section, and the threat model at the top of
 
 ## Automatic updates (Pi image)
 
-Off until the owner turns it on, in the last step of the setup wizard or under
-Settings → Software updates. Then once a day (first 5 to 35 minutes after boot) the
-server asks GitHub for the latest release's signature file. If that claims a newer
-version, it downloads the binary and asks root to install it. "Check for updates"
-does the same on request. Nothing contacts GitHub otherwise.
+Off until the owner finishes the setup wizard, whose last step has it ticked unless
+they turned it off before. It can be changed under Settings → Software updates. When
+on, once a day (first 5 to 35 minutes after boot) the server asks GitHub for the
+latest release's signature file. If that claims a newer version, it downloads the
+binary and asks root to install it. "Check for updates" does the same on request.
+Nothing contacts GitHub otherwise.
 
 | Where | What |
 |---|---|

@@ -25,6 +25,7 @@ describe('software updates', () => {
     const body = parseJson<Record<string, unknown>>(res);
     assert.equal(body.supported, false);
     assert.equal(body.auto, false);
+    assert.equal(body.autoChosen, false);
     assert.equal(body.state, 'idle');
     assert.equal(body.canChange, true);
     assert.match(String(body.version), /^\d+\.\d+\.\d+/);
@@ -55,6 +56,9 @@ describe('software updates', () => {
     assert.equal(parseJson<{ auto: boolean }>(status).auto, true);
     const off = await fetchAsOwner('/api/update/auto', post({ on: false }));
     assert.equal(parseJson<{ auto: boolean }>(off).auto, false);
+    // An "off" the owner chose is not the same as never having been asked.
+    const after = await fetchAsOwner('/api/update/status');
+    assert.equal(parseJson<{ autoChosen: boolean }>(after).autoChosen, true);
     assert.equal((await fetchAsOwner('/api/update/auto', post({}))).status, 422);
     await fetchAsOwner('/api/settings-write', post({ values: { SHOW_COCKTAILDB: null } }));
   });

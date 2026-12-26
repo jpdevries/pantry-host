@@ -72,6 +72,12 @@ if (process.argv.includes('--http')) {
       res.end = patchedEnd as typeof res.end;
 
       await transport.handleRequest(req, res);
+    } else if (sessionId) {
+      // A session this process doesn't know, usually from before a restart.
+      // The MCP spec asks for 404 here: it tells the client to initialize
+      // again. With a 400, clients keep sending the dead session ID.
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32001, message: 'Session not found' }, id: null }));
     } else {
       res.writeHead(400, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: 'Bad Request: no valid session' }));

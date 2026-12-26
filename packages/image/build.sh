@@ -12,12 +12,15 @@
 #   ./build.sh --no-shrink    # keep the full ~2.4 GB rootfs (skip the shrink step)
 #   ./build.sh --keep-old     # keep previous dist/ images (skip the prune step)
 #   ./build.sh --env-file F   # read settings from F instead of .env.image
+#   ./build.sh --with-homebox F
+#                             # add HomeBox (F: the program homebox/build-homebox.sh
+#                             # makes); needs a Pi 2 or newer, implies --no-kernel
 #   ./build.sh --wifi-from-keychain SSID
 #                             # macOS: save SSID as the first network, with the
 #                             # password read from Keychain (never printed)
 #
 # Output: packages/image/dist/pantry-host-pi-zero-w-YYYYMMDD-HHMMSS.img(.xz)
-#         + matching .sha256
+#         + matching .sha256 (with HomeBox: pantry-host-homebox-pi3-…)
 #
 # The flashing step is up to the user:
 #   xzcat dist/<image>.img.xz | sudo dd of=/dev/diskN bs=4M status=progress
@@ -63,7 +66,7 @@ trap cleanup EXIT
 
 # Sweep orphaned staging images from prior runs that were killed before their
 # own trap could fire (the current run's staging is tracked via CLEANUP_PATHS).
-rm -f "$WORK_DIR"/staging-*.img "$WORK_DIR"/staging-*-pantry-server
+rm -f "$WORK_DIR"/staging-*.img "$WORK_DIR"/staging-*-pantry-server "$WORK_DIR"/staging-*-homebox
 
 # Flags ---------------------------------------------------------------------
 
@@ -77,6 +80,7 @@ COMPRESS=1
 SHRINK=1
 KEEP_OLD=0
 KEYCHAIN_SSID=""
+HOMEBOX_BIN=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --skip-binary) SKIP_BINARY=1 ;;
@@ -89,6 +93,7 @@ while [[ $# -gt 0 ]]; do
     --no-shrink)   SHRINK=0 ;;
     --keep-old)    KEEP_OLD=1 ;;
     --env-file)    [ -n "${2:-}" ] || die "--env-file needs a path"; ENV_FILE="$2"; shift ;;
+    --with-homebox) [ -n "${2:-}" ] || die "--with-homebox needs the path of a HomeBox program"; HOMEBOX_BIN="$2"; shift ;;
     --wifi-from-keychain) [ -n "${2:-}" ] || die "--wifi-from-keychain needs a network name"; KEYCHAIN_SSID="$2"; shift ;;
     -h|--help)
       sed -n '2,/^$/p' "$0" | sed 's|^# \{0,1\}||'
@@ -179,6 +184,22 @@ need() { command -v "$1" >/dev/null 2>&1 || die "missing dependency: $1"; }
 need docker
 need curl
 need shasum
+
+# HomeBox (optional) --------------------------------------------------------
+
+IMAGE_NAME="pantry-host-pi-zero-w"
+if [ -n "$HOMEBOX_BIN" ]; then
+  need file
+  [ -f "$HOMEBOX_BIN" ] || die "no HomeBox program at $HOMEBOX_BIN (make one with homebox/build-homebox.sh)"
+  case "$(file -b "$HOMEBOX_BIN")" in
+    "ELF 32-bit LSB executable, ARM"*"statically linked"*) ;;
+    *) die "$HOMEBOX_BIN isn't a static 32-bit ARM program, so this OS can't run it" ;;
+  esac
+  IMAGE_NAME="pantry-host-homebox-pi3"
+  # The custom kernel is ARMv6 only and would stop a Pi 3 from booting.
+  (( NO_KERNEL )) || log "--with-homebox: using the stock Pi OS kernel"
+  NO_KERNEL=1
+fi
 
 # Stage 1 — cross-compile pantry-server for ARMv6 ---------------------------
 
@@ -382,6 +403,19 @@ if [ -d "$PORTAL_DIR" ]; then
   PORTAL_RUN_ARGS=( -v "$PORTAL_DIR:/work/wifi-portal:ro" -e PORTAL_DIR=/work/wifi-portal )
 fi
 
+# HomeBox: a fresh copy of the program, for the same reason as pantry-server.
+HOMEBOX_RUN_ARGS=()
+if [ -n "$HOMEBOX_BIN" ]; then
+  STAGING_HOMEBOX="$WORK_DIR/staging-$STAMP-homebox"
+  CLEANUP_PATHS+=("$STAGING_HOMEBOX")
+  cp "$HOMEBOX_BIN" "$STAGING_HOMEBOX"
+  HOMEBOX_RUN_ARGS=(
+    -v "$STAGING_HOMEBOX:/work/homebox-bin:ro" -e HOMEBOX_BIN=/work/homebox-bin
+    -v "$SCRIPT_DIR/homebox:/work/homebox:ro" -e HOMEBOX_DIR=/work/homebox
+    -e HOMEBOX_SHA256="$(shasum -a 256 "$HOMEBOX_BIN" | awk '{print $1}')"
+  )
+fi
+
 # Bind-mount paths into the container. /work/image.img must be the same
 # device that the host writes to, so the customized data lands back here.
 log "running customizer (this takes a few minutes under QEMU)"
@@ -395,6 +429,7 @@ docker run --rm --privileged \
   ${KERNEL_RUN_ARGS[@]+"${KERNEL_RUN_ARGS[@]}"} \
   ${HW_RUN_ARGS[@]+"${HW_RUN_ARGS[@]}"} \
   ${PORTAL_RUN_ARGS[@]+"${PORTAL_RUN_ARGS[@]}"} \
+  ${HOMEBOX_RUN_ARGS[@]+"${HOMEBOX_RUN_ARGS[@]}"} \
   -e IMAGE_PATH=/work/image.img \
   -e BINARY_PATH=/work/pantry-server \
   -e BINARY_SHA256="$BINARY_SHA256" \
@@ -416,7 +451,7 @@ docker run --rm --privileged \
 
 # Stage 6 — move + checksum + (optional) compress ---------------------------
 
-OUT_BASENAME="pantry-host-pi-zero-w-$STAMP"
+OUT_BASENAME="$IMAGE_NAME-$STAMP"
 OUT_IMG="$DIST_DIR/$OUT_BASENAME.img"
 mv "$STAGING_IMG" "$OUT_IMG"
 ( cd "$DIST_DIR" && shasum -a 256 "$OUT_BASENAME.img" > "$OUT_BASENAME.img.sha256" )
@@ -430,11 +465,11 @@ if (( COMPRESS )); then
 fi
 
 # Prune previous builds — now that this run's image (and checksum) is on disk,
-# drop every other pantry-host-pi-zero-w-* artifact from dist/. --keep-old skips.
+# drop every other image of the same kind from dist/. --keep-old skips.
 if (( ! KEEP_OLD )); then
   pruned=0
   shopt -s nullglob
-  for f in "$DIST_DIR"/pantry-host-pi-zero-w-*; do
+  for f in "$DIST_DIR/$IMAGE_NAME"-*; do
     case "$f" in
       "$DIST_DIR/$OUT_BASENAME"*) continue ;;  # keep the build we just made
     esac

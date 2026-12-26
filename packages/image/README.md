@@ -5,7 +5,8 @@ Builds a Raspberry Pi OS Lite image with `pantry-server`, Tailscale, and WiFi.
 
 > **First-cut scope:** original Pi Zero W (ARMv6, 512 MB). Pi Zero 2 W /
 > Pi 3 / Pi 4 will follow once the binary is built for those targets and
-> `build.sh` learns a `--target` flag.
+> `build.sh` learns a `--target` flag. The one exception is a Pi 3 image that
+> also runs [HomeBox](#homebox-optional-pi-3), using the same ARMv6 server.
 >
 > **Two WiFi modes:** bake credentials into `.env.image` (gitignored) for a
 > fast direct-join, or leave them blank to ship a **first-boot captive portal**
@@ -102,6 +103,8 @@ stock Pi OS kernel instead.
 --force-kernel   Git-fetch the ref and fully rebuild the custom kernel.
 --no-compress    Leave the raw .img next to .img.xz (faster dd, larger file).
 --no-shrink      Skip the rootfs shrink; ship the full ~2.4 GB image.
+--with-homebox F Add HomeBox (F is the program homebox/build-homebox.sh makes).
+                 Pi 2 or newer; implies --no-kernel.
 ```
 
 ## Flash
@@ -288,6 +291,57 @@ binary still works there. To get the new one, reflash. Copy
 `uploads/`) and run
 `sudo chown -R pantry-server:pantry-server /var/lib/pantry-host`.
 
+## HomeBox (optional, Pi 3)
+
+`--with-homebox` adds [HomeBox](https://homebox.software), a home inventory app,
+beside Pantry Host. It's off by default, and an image built without it has
+nothing of it. A Zero W can't run it, because the build is for ARMv7.
+
+```bash
+# Build HomeBox from a checkout of it (needs Go, Node and corepack)
+./homebox/build-homebox.sh ~/src/homebox
+./build.sh --with-homebox work/homebox/homebox-armv7   # → dist/pantry-host-homebox-pi3-….img.xz
+```
+
+HomeBox answers at `http://pantry.local:7745`. It runs as its own `homebox`
+account, which has no login and no `sudo` and can write only to
+`/var/lib/homebox` (database, attachments, and a secret each card makes for
+itself on first start). Like Pantry Host, it waits for the WiFi setup hotspot to
+close, because that hotspot has no password.
+
+**Signing up.** The first person to open it creates an account, and so can
+anyone else on the same network until you turn that off:
+
+```bash
+ssh -t pi@pantry.local 'echo HBOX_OPTIONS_ALLOW_REGISTRATION=false | sudo tee /etc/homebox.env && sudo systemctl restart homebox'
+```
+
+Any other [HomeBox setting](https://homebox.software/en/quick-start/configure/) can go in
+that file too, one per line.
+
+**Scanning barcodes with a camera** needs HTTPS, which this address doesn't
+have. Typing the number in works.
+
+**Backups.** The owner can make one in the browser: Collection → Tools → Backup &
+Restore. To copy everything off instead:
+
+```bash
+ssh -t pi@pantry.local 'sudo systemctl stop homebox; sudo tar -C /var/lib -czf homebox-backup.tgz homebox; sudo chown pi homebox-backup.tgz; sudo systemctl start homebox'
+scp pi@pantry.local:homebox-backup.tgz .
+```
+
+**Updates.** Nothing updates HomeBox by itself: Settings → Software updates
+covers only Pantry Host. Back up first: a newer HomeBox can change its database in ways an older one
+can't undo. Then build the new version and:
+
+```bash
+scp work/homebox/homebox-armv7 pi@pantry.local:homebox-new
+ssh -t pi@pantry.local 'sudo install -m 0755 homebox-new /usr/local/lib/homebox/homebox && rm homebox-new && sudo systemctl restart homebox'
+```
+
+**If it doesn't start:** `sudo journalctl -u homebox`. It logs only warnings and
+errors. If memory runs out, the kernel stops HomeBox before Pantry Host.
+
 ## What's baked into the image
 
 ```
@@ -319,6 +373,9 @@ binary still works there. To get the new one, reflash. Copy
 /usr/local/lib/pantry-host/pantry-status-led.py
                                               (status-LED daemon — ready/error/shutdown + power button)
 /etc/systemd/system/pantry-status-led.service (from hardware/; dtoverlay=pantry-status-led in config.txt)
+# --with-homebox only
+/usr/local/lib/homebox/homebox, homebox-start (HomeBox, and the script that starts it)
+/etc/systemd/system/homebox.service           (own user, port 7745, sandboxing, data paths)
 ```
 
 ### Status LED (optional hardware)

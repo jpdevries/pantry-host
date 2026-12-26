@@ -1624,7 +1624,10 @@ export default function RecipeImportPage() {
                     <input
                       id="recipe-api-key-input"
                       type="password"
-                      autoComplete="off"
+                      // An API key, not a password: browsers ignore "off" here and may offer to
+                      // make up a password or fill in a saved one.
+                      autoComplete="one-time-code"
+                      data-1p-ignore
                       spellCheck={false}
                       value={raKeyInput}
                       onChange={(e) => setRaKeyInput(e.target.value)}

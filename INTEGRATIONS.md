@@ -34,8 +34,9 @@ Set `MCP_API_KEY` for bearer token auth on remote connections.
 
 | Client | Notes |
 |--------|-------|
+| [Hermes Agent](https://github.com/NousResearch/hermes-agent) | Self-hosted agent gateway from Nous Research. Tried with Pantry Host on v1.1.1 over its local API; no setup guide here yet. |
 | [OpenClaw](https://docs.openclaw.ai) | Self-hosted AI agent for WhatsApp, Telegram, Discord. Full MCP support. |
-| [IronClaw](https://github.com/nearai/ironclaw) | Rust-based privacy-first agent. Auto-generates tools from MCP discovery. |
+| [IronClaw](https://github.com/nearai/ironclaw) | Rust-based privacy-first agent. Auto-generates tools from MCP discovery. Supported on 0.23.x; see [the version note](#ironclaw-telegram-slack-cli) for 1.x. |
 | [Home Assistant](https://www.home-assistant.io/integrations/mcp/) | Official MCP client since 2025.2. Query your pantry from smart home automations. |
 | [Glama Chat](https://glama.ai) | Multi-modal AI client with MCP support. |
 
@@ -172,6 +173,8 @@ Or with Docker (port 5001 is exposed when `ENABLE_MCP=true`).
 ```
 User (Telegram) → IronClaw → MCP HTTP (:5001) → GraphQL (:4001) → SQLite
 ```
+
+> **Supported versions.** This guide is written for and tested on **IronClaw 0.23.x** (the Homebrew build). **IronClaw 1.x is not supported as released:** its command line changed (there is no `ironclaw mcp`, so Steps 2 and 3 don't apply), and released builds up to 1.4.1 refuse MCP servers on loopback and private addresses, so tool calls to a Pantry Host on your own machine or LAN are denied. The fix is proposed upstream in [nearai/ironclaw#7757](https://github.com/nearai/ironclaw/pull/7757), which is still open. Until it lands, stay on 0.23.x or use another gateway.
 
 **Example conversations:**
 - "What's in my pantry?" → `search_pantry` → categorized inventory with counts

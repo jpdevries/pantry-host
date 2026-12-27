@@ -6,6 +6,7 @@ import { useFeedSearch, type FeedRecord } from '@pantry-host/shared/search/feed-
 import FeedSearchForm from '@pantry-host/shared/components/FeedSearchForm';
 import ImportGrid, { captureActiveElement } from '@pantry-host/shared/components/ImportGrid';
 import PixabayImage from '@pantry-host/shared/components/PixabayImage';
+import { usePixabaySettings } from '@/lib/pixabaySettings';
 import { isBrowser, isServer } from '@pantry-host/shared/env';
 import RecipeCardBrowser from '@/components/RecipeCardBrowser';
 
@@ -53,11 +54,9 @@ export default function BlueskyFeedBrowse() {
   const recipesBase = `/kitchens/${kitchen}/recipes`;
   const [recipes, setRecipes] = useState<FeedRecipe[]>([]);
   const [loading, setLoading] = useState(true);
-  const [pixabayKey, setPixabayKey] = useState<string | null>(null);
-  const [pixabayEnabled, setPixabayEnabled] = useState(false);
+  const { key: pixabayKey, enabled: pixabayEnabled } = usePixabaySettings();
   const pixabayActive = pixabayEnabled && !!pixabayKey;
-  // Opt-in: the media source address also serves the card browser. Its own
-  // read: the `?reveal=` request above answers with one key, not the list.
+  // Opt-in: the media source address also serves the card browser.
   const [mediaSourceUrl, setMediaSourceUrl] = useState('');
   useEffect(() => {
     fetch('/api/settings-read')
@@ -65,15 +64,6 @@ export default function BlueskyFeedBrowse() {
       .then((j: { values?: Record<string, string | null> } | null) => {
         const media = j?.values?.EUREKA_API_URL?.trim();
         if (media && /^https?:\/\//i.test(media)) setMediaSourceUrl(media);
-      })
-      .catch(() => {});
-  }, []);
-  useEffect(() => {
-    fetch('/api/settings-read?reveal=PIXABAY_API_KEY')
-      .then((r) => r.ok ? r.json() : null)
-      .then((j: { values?: Record<string, string | null> } | null) => {
-        if (j?.values?.PIXABAY_API_KEY) setPixabayKey(j.values.PIXABAY_API_KEY);
-        if (j?.values?.PIXABAY_FALLBACK_ENABLED === 'true') setPixabayEnabled(true);
       })
       .catch(() => {});
   }, []);

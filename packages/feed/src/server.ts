@@ -1,30 +1,29 @@
 /**
- * feed.pantryhost.app — AT Protocol Firehose Indexer
+ * feed.pantryhost.app — AT Protocol recipe indexer
  *
- * Subscribes to the AT Protocol relay firehose and watches for
- * exchange.recipe.recipe creates/deletes in real-time. Stores only
- * DIDs and handles — never recipe content.
+ * Subscribes to Jetstream (Bluesky's filtered JSON view of the AT Protocol
+ * firehose) for exchange.recipe.* records and keeps a copy of each one, so
+ * clients can page through a single feed.
  *
  * Replaces the Cloudflare Worker + Cron approach that scraped
  * recipe.exchange. Now fully independent.
  *
  * API: GET  /api/handles  → JSON array of active recipe publishers
  *      GET  /health       → 200 { status: 'ok' } while events flow;
- *                           500 { status: 'stalled' } when the firehose
+ *                           500 { status: 'stalled' } when the stream
  *                           has gone quiet (Fly's check restarts us)
  *      POST /api/backfill?did=… → pull a publisher's exchange.recipe.*
  *                           records straight from their PDS (recovers
- *                           records published while the firehose was down)
+ *                           records published while the indexer was down)
  */
 
 import express from 'express';
 import Database from 'better-sqlite3';
-import { Firehose, MemoryRunner } from '@atproto/sync';
 import { lookupPluByName, lookupPluByCode, isPluCode } from './plu';
 
 const PORT = parseInt(process.env.PORT || '3002', 10);
 const DB_PATH = process.env.DB_PATH || './data/registry.db';
-const FIREHOSE_URL = process.env.FIREHOSE_URL || 'wss://bsky.network';
+const JETSTREAM_URL = process.env.JETSTREAM_URL || 'wss://jetstream.us-east.bsky.network';
 const LEXICON_RECIPE = 'exchange.recipe.recipe';
 const LEXICON_COLLECTION = 'exchange.recipe.collection';
 
@@ -42,16 +41,19 @@ db.exec(`
   )
 `);
 db.exec(`
-  CREATE TABLE IF NOT EXISTS cursor (
+  CREATE TABLE IF NOT EXISTS jetstream_cursor (
     id INTEGER PRIMARY KEY CHECK (id = 1),
-    seq INTEGER NOT NULL
+    time_us INTEGER NOT NULL
   )
 `);
+// The older `cursor` table holds a relay sequence number. Jetstream numbers
+// its events differently, so that value means nothing here; the table is left
+// alone so the previous release can still be rolled back to.
 
 // ── Full record cache (added for /api/recipes aggregation) ──
 // Stores the full exchange.recipe.* record body so clients can paginate a
 // single server-side feed instead of fanning out to every publisher's PDS.
-// On firehose delete we hard-delete the row to mirror the upstream.
+// On a delete event we hard-delete the row to mirror the upstream.
 db.exec(`
   CREATE TABLE IF NOT EXISTS recipes (
     at_uri TEXT PRIMARY KEY,
@@ -74,16 +76,17 @@ try {
   db.exec(`ALTER TABLE recipe_publishers ADD COLUMN inactive INTEGER DEFAULT 0`);
 } catch { /* column already exists */ }
 
-const getCursor = db.prepare('SELECT seq FROM cursor WHERE id = 1');
+const getCursor = db.prepare('SELECT time_us FROM jetstream_cursor WHERE id = 1');
 const setCursorStmt = db.prepare(
-  'INSERT INTO cursor (id, seq) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET seq = excluded.seq'
+  'INSERT INTO jetstream_cursor (id, time_us) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET time_us = excluded.time_us'
 );
+// Third parameter: how much to add to a known publisher's count.
 const upsertStmt = db.prepare(`
   INSERT INTO recipe_publishers (did, handle, recipe_count, last_seen)
   VALUES (?, ?, 1, datetime('now'))
   ON CONFLICT(did) DO UPDATE SET
     handle = excluded.handle,
-    recipe_count = recipe_count + 1,
+    recipe_count = recipe_count + ?,
     last_seen = datetime('now')
 `);
 const decrementStmt = db.prepare(`
@@ -103,21 +106,18 @@ const upsertRecipeStmt = db.prepare(`
     created_at = excluded.created_at,
     indexed_at = datetime('now')
 `);
+const recipeExistsStmt = db.prepare(`SELECT 1 FROM recipes WHERE at_uri = ?`);
 const deleteRecipeStmt = db.prepare(`DELETE FROM recipes WHERE at_uri = ?`);
 const deleteRecipesByDidStmt = db.prepare(`DELETE FROM recipes WHERE did = ?`);
 const setPublisherInactiveStmt = db.prepare(
   `UPDATE recipe_publishers SET inactive = ? WHERE did = ?`,
 );
-
-function savedCursor(): number | undefined {
-  const row = getCursor.get() as { seq: number } | undefined;
-  return row?.seq;
-}
+const getPublisherStmt = db.prepare(`SELECT inactive FROM recipe_publishers WHERE did = ?`);
 
 // ── DID → PDS + handle resolution ────────────────────────────
 //
 // Every XRPC call must land on the author's authoritative PDS, not
-// bsky.social. The firehose indexer duplicates the resolver from
+// bsky.social. This indexer duplicates the resolver from
 // packages/shared/src/atproto-pds.ts (different workspace; different
 // bundling target — we avoid the cross-package import).
 
@@ -179,218 +179,237 @@ async function resolvePds(did: string): Promise<string> {
   return (await resolveIdentity(did)).pds;
 }
 
-// ── Firehose subscription ────────────────────────────────────
+// ── Jetstream subscription ───────────────────────────────────
+//
+// Jetstream filters on Bluesky's side, so we receive the recipe commits and
+// nothing else. The raw relay firehose sends every event on the network
+// (about 440 a second), more than the small machine this runs on can decode.
+//
+// Protocol: https://bsky.network/docs/jetstream
 
+interface JetstreamEvent {
+  $type: string;
+  did: string;
+  /** When Jetstream saw the event, ISO 8601 with microseconds. */
+  time: string;
+  // commit
+  operation?: 'create' | 'update' | 'delete';
+  collection?: string;
+  rkey?: string;
+  cid?: string;
+  record?: Record<string, unknown>;
+  // account
+  account?: { active: boolean; status?: string };
+  // info
+  name?: string;
+  message?: string;
+}
+
+const EVENT_TYPE = 'network.bsky.jetstream.subscribeEvents';
 let eventsProcessed = 0;
 let recipesFound = 0;
-// Liveness signals for the watchdog + /health. `lastEventAt` starts at
-// connect time (not 0) so a fresh boot isn't reported as stalled before
-// the first event arrives.
-let lastEventAt = 0;
-// Resume position: every event up to and including this seq has been
-// handled. `savedSeq` is the copy on disk.
-let lastSeq: number | undefined;
-let savedSeq: number | undefined;
-let firehose: Firehose | null = null;
-let runner: CountingRunner | null = null;
+// When the last event arrived, for /health. Starts at boot, so a fresh start
+// isn't reported as stalled before the first one. A reconnect does not reset
+// it: being refused over and over has to show up as stalled.
+let lastEventAt = Date.now();
+let lastConnectAt = 0;
+// Resume position: the time (unix microseconds) of the last event handled.
+// `savedTimeUs` is the copy on disk.
+let lastTimeUs: number | undefined;
+let savedTimeUs: number | undefined;
+let pendingEvents = 0;
+let socket: WebSocket | null = null;
+let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+let failedConnects = 0;
+let shuttingDown = false;
 
-// The relay sends hundreds of events a second network-wide, so 90s of
-// silence means the socket is dead, not idle.
+// Recipe commits are rare (hours can pass without one), so silence on them
+// alone proves nothing. We also ask for account events, which cover the whole
+// network and arrive about once a second: 90s without one means the socket is
+// dead, not idle. They keep the resume position moving, too.
 const STALE_MS = 90_000;
 const WATCHDOG_INTERVAL_MS = 30_000;
-// How often the resume position goes to disk. A crash replays at most
-// this much, and replays are harmless: every write here is an upsert or
-// a delete by AT URI.
 const CURSOR_SAVE_INTERVAL_MS = 5_000;
-// The library reads the socket without waiting for our handlers, so when
-// events arrive faster than this machine handles them (catching up after
-// an outage) they pile up in memory. Past this many we drop the
-// connection and resume from the cursor, which loses nothing.
-const MAX_PENDING_EVENTS = 10_000;
-
-/** MemoryRunner that also knows how many events are waiting to be handled. */
-class CountingRunner extends MemoryRunner {
-  pending = 0;
-  async trackEvent(did: string, seq: number, handler: () => Promise<void>) {
-    this.pending++;
-    try {
-      await super.trackEvent(did, seq, handler);
-    } finally {
-      this.pending--;
-    }
-  }
-}
+const MAX_RECONNECT_DELAY_MS = 30_000;
+// Resume a little before the last handled event. Replays are harmless: every
+// write here gives the same result the second time.
+const RESUME_OVERLAP_US = 5_000_000;
+// Jetstream keeps 36 hours. A first start asks for all of it.
+const LOOKBACK_US = 36 * 60 * 60 * 1_000_000;
 
 function saveCursor() {
-  if (lastSeq && lastSeq !== savedSeq) {
-    setCursorStmt.run(lastSeq);
-    savedSeq = lastSeq;
+  if (lastTimeUs && lastTimeUs !== savedTimeUs) {
+    setCursorStmt.run(lastTimeUs);
+    savedTimeUs = lastTimeUs;
   }
 }
 
-function connectFirehose() {
-  const cursor = savedCursor();
-  console.log(`[firehose] Starting from cursor: ${cursor ?? 'latest'}`);
-  lastEventAt = Date.now();
+function subscribeUrl(cursorUs: number): string {
+  const url = new URL(`/xrpc/${EVENT_TYPE}`, JETSTREAM_URL);
+  for (const c of [LEXICON_RECIPE, LEXICON_COLLECTION]) url.searchParams.append('collections', c);
+  for (const k of ['commit', 'account']) url.searchParams.append('kinds', k);
+  // A time, not a sequence number. Jetstream refuses the connection when a
+  // sequence number is older than what it keeps, but starts a time that is
+  // too old at its oldest event.
+  url.searchParams.set('cursor', String(cursorUs));
+  return url.href;
+}
 
-  // The library takes its resume position from a runner. It has no
-  // `cursor` option: the one this file used to pass was ignored, so every
-  // restart, and every reconnect after a dropped socket, began at "now"
-  // and whatever was published in between never reached the index. The
-  // runner reports the highest seq up to which every event on the network
-  // has been handled, so the position moves on even when nobody publishes
-  // a recipe, and the library asks it for that position each time it
-  // reconnects.
+async function handleCommit(event: JetstreamEvent) {
+  const { did, collection, rkey, operation } = event;
+  if (collection !== LEXICON_RECIPE && collection !== LEXICON_COLLECTION) return;
+  const atUri = `at://${did}/${collection}/${rkey}`;
+
+  if (operation === 'delete') {
+    // Only count a delete that removed a row: a resume can replay it.
+    if (deleteRecipeStmt.run(atUri).changes > 0) {
+      decrementStmt.run(did);
+      console.log(`[jetstream] deleted ${atUri}`);
+    }
+    return;
+  }
+
+  const { record, cid } = event;
+  if (!record || !cid) {
+    console.warn(`[jetstream] ${operation} without record body: ${atUri}`);
+    return;
+  }
+  const handle = await resolveHandle(did);
+  // Count a record once, not again for each edit or replay.
+  const isNew = !recipeExistsStmt.get(atUri);
+  upsertRecipeStmt.run(
+    atUri,
+    did,
+    collection,
+    rkey,
+    cid,
+    JSON.stringify(record),
+    typeof record.name === 'string' ? record.name : null,
+    typeof record.createdAt === 'string' ? record.createdAt : new Date().toISOString(),
+  );
+  upsertStmt.run(did, handle, isNew ? 1 : 0);
+  recipesFound++;
+  console.log(`[jetstream] ${operation} ${atUri}`);
+}
+
+async function handleAccount(event: JetstreamEvent) {
+  const { did, account } = event;
+  // Account events cover the whole network; only our publishers matter.
+  const publisher = getPublisherStmt.get(did) as { inactive: number | null } | undefined;
+  if (!publisher || !account) return;
+
+  if (account.active === false) {
+    // Takedown/deactivation: hide publisher + remove their records.
+    setPublisherInactiveStmt.run(1, did);
+    deleteRecipesByDidStmt.run(did);
+    console.log(`[jetstream] account ${account.status ?? 'inactive'}: ${did}`);
+  } else if (account.active === true && publisher.inactive) {
+    setPublisherInactiveStmt.run(0, did);
+    console.log(`[jetstream] account reactivated: ${did}`);
+    // Their records went when the account did, so fetch them again.
+    await backfillRecordsForDid(did, LEXICON_RECIPE);
+    await backfillRecordsForDid(did, LEXICON_COLLECTION);
+  }
+}
+
+function connectJetstream() {
+  const saved = (getCursor.get() as { time_us: number } | undefined)?.time_us;
+  const cursorUs = saved ? saved - RESUME_OVERLAP_US : Date.now() * 1000 - LOOKBACK_US;
+  console.log(
+    `[jetstream] connecting, from ${new Date(cursorUs / 1000).toISOString()}${saved ? '' : ' (first start)'}`,
+  );
+  reconnectTimer = undefined;
+  lastConnectAt = Date.now();
+
+  const ws = new WebSocket(subscribeUrl(cursorUs), ['xrpc.v1.json']);
+  socket = ws;
+  // Events are handled one at a time, in order, so the resume position never
+  // passes one that is still waiting.
+  let queue = Promise.resolve();
   let sawFirst = false;
-  const thisRunner = new CountingRunner({
-    startCursor: cursor,
-    setCursor: async (seq) => {
-      // A connection we already replaced may still be finishing an event.
-      if (runner !== thisRunner) return;
+
+  ws.onmessage = ({ data }) => {
+    if (socket !== ws) return;
+    lastEventAt = Date.now();
+    let event: JetstreamEvent;
+    try {
+      event = JSON.parse(String(data)).payload;
+    } catch {
+      console.error('[jetstream] unreadable message:', String(data).slice(0, 200));
+      return;
+    }
+    if (event?.$type === `${EVENT_TYPE}#info`) {
+      console.warn(`[jetstream] ${event.name}: ${event.message}`);
+      return;
+    }
+    pendingEvents++;
+    queue = queue.then(async () => {
+      try {
+        // A connection we already replaced must not move the position.
+        if (socket !== ws) return;
+        if (event.$type === `${EVENT_TYPE}#commit`) await handleCommit(event);
+        else if (event.$type === `${EVENT_TYPE}#account`) await handleAccount(event);
+      } catch (err) {
+        console.error(`[jetstream] failed to handle an event from ${event?.did}:`, err);
+      } finally {
+        pendingEvents--;
+      }
+      if (socket !== ws) return;
+      eventsProcessed++;
+      const timeUs = Date.parse(event?.time) * 1000;
+      if (!timeUs) return;
       if (!sawFirst) {
         sawFirst = true;
-        console.log(`[firehose] first event seq ${seq}, asked for ${cursor ?? 'latest'}`);
+        failedConnects = 0;
+        console.log(`[jetstream] first event is from ${event.time}`);
       }
-      lastSeq = seq;
-      lastEventAt = Date.now();
-    },
-  });
-  runner = thisRunner;
-
-  firehose = new Firehose({
-    // `service`, not `relay`: under the old name FIREHOSE_URL was ignored
-    // and the library's default (the same address) was used.
-    service: FIREHOSE_URL,
-    runner: thisRunner,
-    // Only surface events for the collections we care about — the relay
-    // doesn't actually filter on the wire, but this skips our handler for
-    // everything else and dramatically cuts CPU/DB work.
-    filterCollections: [LEXICON_RECIPE, LEXICON_COLLECTION],
-    // Accept unverified commits so one bad signature doesn't drop a whole
-    // create event. Record data itself is trustless either way — we're not
-    // authenticating on behalf of users.
-    unauthenticatedCommits: true,
-    // Identity events need an idResolver, which we don't pass, so parsing
-    // each one threw (about 25 errors a second in the log) and none ever
-    // reached the handler. Handles are refreshed by resolveHandle() the
-    // next time a publisher's record arrives.
-    excludeIdentity: true,
-    handleEvent: async (event: any) => {
-      eventsProcessed++;
-
-      if (event.event === 'create' || event.event === 'update') {
-        const collection = event.collection;
-        if (collection === LEXICON_RECIPE || collection === LEXICON_COLLECTION) {
-          const handle = await resolveHandle(event.did);
-          upsertStmt.run(event.did, handle);
-
-          // Store the full record body so /api/recipes can serve paginated
-          // aggregated feeds without the client fanning out to every PDS.
-          try {
-            const atUri = `at://${event.did}/${collection}/${event.rkey}`;
-            const record = event.record as Record<string, unknown> | undefined;
-            const cid = event.cid?.toString?.() ?? String(event.cid ?? '');
-            if (record && cid) {
-              const name = typeof record.name === 'string' ? record.name : null;
-              const createdAt = typeof record.createdAt === 'string'
-                ? record.createdAt
-                : new Date().toISOString();
-              upsertRecipeStmt.run(
-                atUri,
-                event.did,
-                collection,
-                event.rkey,
-                cid,
-                JSON.stringify(record),
-                name,
-                createdAt,
-              );
-            } else {
-              console.warn(`[firehose] create/update without record body: ${atUri}`);
-            }
-          } catch (err) {
-            console.error('[firehose] failed to store record:', err);
-          }
-
-          recipesFound++;
-          if (recipesFound % 50 === 0) {
-            console.log(`[firehose] indexed ${recipesFound} records so far`);
-          }
-        }
-      } else if (event.event === 'delete') {
-        const collection = event.collection;
-        if (collection === LEXICON_RECIPE || collection === LEXICON_COLLECTION) {
-          const atUri = `at://${event.did}/${collection}/${event.rkey}`;
-          // Only count a delete that removed a row: after a resume the
-          // relay can send the same delete again.
-          if (deleteRecipeStmt.run(atUri).changes > 0) {
-            decrementStmt.run(event.did);
-            console.log(`[firehose] deleted ${atUri}`);
-          }
-        }
-      } else if (event.event === 'account') {
-        // Takedown/deactivation: hide publisher + remove their records.
-        if (event.active === false) {
-          setPublisherInactiveStmt.run(1, event.did);
-          deleteRecipesByDidStmt.run(event.did);
-          console.log(`[firehose] account ${event.status ?? 'inactive'}: ${event.did}`);
-        } else if (event.active === true) {
-          setPublisherInactiveStmt.run(0, event.did);
-          console.log(`[firehose] account reactivated: ${event.did}`);
-        }
-      }
-    },
-    onError: (err: Error) => {
-      console.error('[firehose] Error:', err);
-    },
-  });
-
-  firehose.start();
-  console.log('[firehose] Subscription started');
+      lastTimeUs = timeUs;
+    });
+  };
+  // Some Node 22 releases report a refused connection with `error` alone and no
+  // `close`, so either one reconnects. Whichever comes second is ignored.
+  ws.onerror = (e) => {
+    if (socket === ws) reconnect((e as { message?: string }).message || 'connection failed');
+  };
+  ws.onclose = (e) => {
+    if (socket === ws) reconnect(`closed (${e.code}${e.reason ? ` ${e.reason}` : ''})`);
+  };
 }
 
 /** Drop the current connection and resume from the last handled event. */
-function reconnectFirehose(reason: string) {
-  console.warn(`[firehose] ${reason} — reconnecting`);
-  const oldFirehose = firehose;
-  const oldRunner = runner;
-  // Detach first so the old connection can no longer move the cursor.
-  runner = null;
+function reconnect(reason: string) {
+  if (shuttingDown) return;
+  const old = socket;
+  // Detach first so the old connection can no longer move the position.
+  socket = null;
   saveCursor();
-  oldFirehose?.destroy().catch((err) => {
-    console.warn('[firehose] destroy failed (continuing to reconnect):', err);
-  });
-  oldRunner?.destroy().catch(() => { /* its queue is being dropped anyway */ });
-  connectFirehose();
+  old?.close();
+  const delay = Math.min(1000 * 2 ** failedConnects++, MAX_RECONNECT_DELAY_MS);
+  console.warn(`[jetstream] ${reason}, reconnecting in ${delay / 1000}s`);
+  clearTimeout(reconnectTimer);
+  reconnectTimer = setTimeout(connectJetstream, delay);
 }
 
-function startFirehose() {
-  connectFirehose();
+function startJetstream() {
+  connectJetstream();
+  setInterval(saveCursor, CURSOR_SAVE_INTERVAL_MS).unref();
 
+  // Watchdog — a websocket can die without an error or close event ever
+  // reaching us (observed in prod: index went stale for 3 weeks while
+  // /health kept saying ok).
   setInterval(() => {
-    saveCursor();
-    if (runner && runner.pending > MAX_PENDING_EVENTS) {
-      reconnectFirehose(`${runner.pending} events waiting to be handled`);
-    }
-  }, CURSOR_SAVE_INTERVAL_MS).unref();
-
-  // Watchdog — the websocket can die without an error or close event
-  // ever reaching us (observed in prod: index went stale for 3 weeks
-  // while /health kept saying ok). If the stream goes quiet, save the
-  // cursor and reconnect. Runs forever; a reconnect that itself stalls
-  // just gets retried on the next tick.
-  setInterval(() => {
-    const quietMs = Date.now() - lastEventAt;
-    if (quietMs < STALE_MS) return;
-    reconnectFirehose(`no events for ${Math.round(quietMs / 1000)}s`);
+    if (reconnectTimer) return; // already waiting to try again
+    const quietMs = Date.now() - Math.max(lastEventAt, lastConnectAt);
+    if (quietMs >= STALE_MS) reconnect(`no events for ${Math.round(quietMs / 1000)}s`);
   }, WATCHDOG_INTERVAL_MS).unref();
 
-  // Persist cursor on shutdown — actually save it, not just say so.
   const shutdown = (signal: string) => {
-    console.log(`[firehose] ${signal} received, saving cursor ${lastSeq ?? '(none)'}…`);
-    runner = null;
+    shuttingDown = true;
+    socket = null;
     saveCursor();
-    firehose?.destroy().catch(() => { /* already dead */ });
+    console.log(
+      `[jetstream] ${signal} received, position saved: ${lastTimeUs ? new Date(lastTimeUs / 1000).toISOString() : '(none)'}`,
+    );
     db.close();
     process.exit(0);
   };
@@ -493,21 +512,22 @@ app.use((_req, res, next) => {
 });
 
 app.get('/health', (_req, res) => {
-  // A healthy firehose never goes quiet — the relay sends hundreds of
-  // events a second network-wide. Report 500 when stalled so Fly's
-  // 30s health check surfaces the wedge instead of masking it.
-  const secondsSinceLastEvent = lastEventAt ? Math.round((Date.now() - lastEventAt) / 1000) : null;
-  const stalled = lastEventAt > 0 && Date.now() - lastEventAt > STALE_MS;
+  // Account events arrive about once a second network-wide. Report 500
+  // when stalled so Fly's 30s health check surfaces the wedge instead of
+  // masking it.
+  const secondsSinceLastEvent = Math.round((Date.now() - lastEventAt) / 1000);
+  const stalled = Date.now() - lastEventAt > STALE_MS;
   res.status(stalled ? 500 : 200).json({
     status: stalled ? 'stalled' : 'ok',
     service: 'feed.pantryhost.app',
     eventsProcessed,
     recipesFound,
     secondsSinceLastEvent,
-    // Resume position and how many events are waiting, so a resume can be
-    // checked from outside without reading the logs.
-    cursor: lastSeq ?? null,
-    pendingEvents: runner?.pending ?? 0,
+    // Time of the last handled event and how far behind now that is, so
+    // falling behind shows up here and not as missing recipes.
+    cursor: lastTimeUs ? new Date(lastTimeUs / 1000).toISOString() : null,
+    secondsBehind: lastTimeUs ? Math.max(0, Math.round((Date.now() - lastTimeUs / 1000) / 1000)) : null,
+    pendingEvents,
   });
 });
 
@@ -524,10 +544,10 @@ app.get('/api/handles', (_req, res) => {
 });
 
 // ── On-demand backfill ───────────────────────────────────────
-// Recovers records published while the firehose was down: pulls a DID's
+// Recovers records published while the indexer was down: pulls a DID's
 // exchange.recipe.* records straight from their PDS and upserts them.
 // Safe to expose publicly — it can only index real records that already
-// exist on the DID's own PDS, which is exactly what the firehose does
+// exist on the DID's own PDS, which is exactly what the subscription does
 // anyway. Per-DID cooldown keeps us from hammering anyone's PDS.
 
 const backfillCooldown = new Map<string, number>();
@@ -550,7 +570,7 @@ app.post('/api/backfill', async (req, res) => {
     // Ensure a publisher row exists — /api/recipes JOINs on it, so
     // backfilled records for an unknown DID would otherwise be invisible.
     const handle = await resolveHandle(did);
-    upsertStmt.run(did, handle);
+    upsertStmt.run(did, handle, 1);
     const recipes = await backfillRecordsForDid(did, LEXICON_RECIPE);
     const collections = await backfillRecordsForDid(did, LEXICON_COLLECTION);
     console.log(`[backfill] on-demand ${did} (@${handle}): ${recipes} recipes + ${collections} collections`);
@@ -952,7 +972,7 @@ app.get('/api/image-proxy', async (req, res) => {
 
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`[api] Listening on port ${PORT}`);
-  startFirehose();
-  // Kick off backfill async — don't block firehose startup. Logs progress.
+  startJetstream();
+  // Kick off backfill async — don't block the subscription. Logs progress.
   startBackfill().catch((err) => console.error('[backfill] error:', err));
 });

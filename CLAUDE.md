@@ -390,11 +390,13 @@ and "Automatic updates (Pi image)". Two things that bite:
 
 The SQLite DDL lives in `packages/shared/src/sql/schema.sql` (canonical SQL) and is `include_str!`'d into the Rust binary at compile time. `packages/shared/src/sql/schema.ts` ships the same SQL embedded as a TS string for the Node and browser SQLite consumers. **Both files must be kept in sync** — they're side-by-side specifically so changes show up in the same diff. If you edit one, edit the other. `migrations.json` beside them is `include_str!`'d too (`db::apply_schema`), so a new column is a three-file change: both schema copies plus a `migrations.json` entry.
 
-## packages/feed — Firehose indexer (Fly.io)
+## packages/feed — Recipe indexer (Fly.io)
 
-A thin AT Protocol firehose indexer that powers the Bluesky feed pages in both web and app packages. Runs on Fly.io at `feed.pantryhost.app`; clients call it cross-origin.
+A thin AT Protocol indexer that powers the Bluesky feed pages in both web and app packages. Runs on Fly.io at `feed.pantryhost.app`; clients call it cross-origin.
 
-- Subscribes to the AT firehose for `exchange.recipe.recipe` and `exchange.recipe.collection`
+- Subscribes to [Jetstream](https://bsky.network/docs/jetstream), Bluesky's filtered JSON view of the AT firehose, for `exchange.recipe.recipe` and `exchange.recipe.collection`. The full relay firehose (about 440 events/s) is more than its Fly machine can decode, so it fell behind and missed recipes
+- Also asks for account events: they carry takedowns, and at about one a second they show the socket is alive when no recipes are being published
+- Resumes from the time of the last handled event (`jetstream_cursor`), up to Jetstream's 36-hour window. After a longer outage, use `POST /api/backfill?did=…`. `GET /health` reports `secondsBehind`
 - Stores record pointers + values in SQLite (`better-sqlite3` + WAL), cursor-indexed on `(collection, created_at, at_uri)`
 - `GET /api/recipes?collection=&cursor=&limit=` — paginated feed. Cursor format `"<createdAt>|<atUri>"`. Defaults to `exchange.recipe.recipe`; pass `collection=exchange.recipe.collection` for menus
 - `GET /api/handles` — all publishers that have ever appeared in the firehose

@@ -99,7 +99,11 @@ describe('MCP over HTTP: sessions', () => {
 
     const stale = await send('POST', old, listTools);
     assert.equal(stale.status, 404);
-    assert.deepEqual(await stale.json(), { jsonrpc: '2.0', error: { code: -32001, message: 'Session not found' }, id: null });
+    const body = await stale.text();
+    assert.deepEqual(JSON.parse(body), { jsonrpc: '2.0', error: { code: -32001, message: 'Session not found: no valid session ID' }, id: null });
+    // IronClaw 0.23 initializes again only when the first 200 characters of
+    // the body say this; it doesn't act on the 404 itself.
+    assert.match(body.slice(0, 200), /no valid session id/i);
 
     const fresh = await send('POST', await initialize(), listTools);
     assert.equal(fresh.status, 200);

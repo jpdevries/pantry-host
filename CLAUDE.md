@@ -138,7 +138,7 @@ Exports used by all packages:
 | `@pantry-host/shared/components/Footer` | Footer with conversions + theme controls |
 | `@pantry-host/shared/components/AtRecipeDetail` | Detail view + import CTA for `exchange.recipe.recipe` AT URIs |
 | `@pantry-host/shared/components/AtMenuDetail` | Detail view + import CTA for `exchange.recipe.collection` AT URIs |
-| `@pantry-host/shared/components/PixabayImage` | Borrowed photo for recipe cards. Pass `inCard` to suppress grid tab-stop bloat (attribution anchors get `tabindex=-1`, overlay gets `aria-hidden`) |
+| `@pantry-host/shared/components/PixabayImage` | Borrowed photo for recipe cards. Pass `inCard` to suppress grid tab-stop bloat (attribution anchors get `tabindex=-1`, overlay gets `aria-hidden`). Pixabay's image links expire within about a day, so a remembered photo whose link fails is looked up again, and neither service worker keeps Pixabay's search answers. Lookups (`shared/pixabay`) run six at a time and pause a minute at the 100-a-minute limit; only a real "no match" is remembered, for a week. In the app, get the key and the on/off setting from `usePixabaySettings()` (`packages/app/lib/pixabaySettings.ts`): `/api/settings-read` masks the key, and `?reveal=` answers with `{ key, value }`, not `values` |
 | `@pantry-host/shared/bluesky` | Read-only AT Protocol client (`fetchBlueskyRecipe`, `fetchBlueskyCollection`, `listBlueskyRecipes`, etc.) |
 | `@pantry-host/shared/bluesky-import` | `importBlueskyCollection({ atUri, gql, kitchenSlug?, onProgress? })` — fetches collection + each recipe + creates menu |
 | `@pantry-host/shared/adapters/database` | DatabaseAdapter interface |

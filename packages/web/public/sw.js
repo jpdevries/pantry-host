@@ -66,19 +66,16 @@ function isCachedRecipeSource(url) {
   return false;
 }
 
-// Pixabay API JSON responses get the same 1-year TTL as Pixabay images.
-// Recipe title searches are stable — the same query returns the same
-// photos. Caching longer than the ToS minimum (24h) is more compliant,
-// not less. The per-recipe localStorage cache already prevents duplicate
-// requests per recipe; this URL-keyed SW cache dedupes across recipes
-// that share similar titles.
+// Pixabay API answers aren't kept: the image links in them expire within about
+// a day, so an old answer only leads to dead photos. The found photo is
+// remembered per recipe in localStorage (see shared/pixabay.ts).
 function isPixabayApi(url) {
   return url.hostname === 'pixabay.com' && url.pathname.startsWith('/api');
 }
 
 /**
  * Pixabay photo URLs (image bytes, not the JSON search API). Separate
- * bucket from the Cooklang/recipe-api/Pixabay-JSON bucket because
+ * bucket from the Cooklang/recipe-api bucket because
  * photos are immutable once published — we use a 1-year TTL.
  *
  * Pixabay serves image bytes from both `cdn.pixabay.com` and
@@ -238,8 +235,11 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Pixabay API JSON + photo bytes: both use 1-year TTL cache.
-  if (isPixabayApi(url) || isPixabayImage(url)) {
+  // Pixabay searches go straight to the network, past every cache below.
+  if (isPixabayApi(url)) return;
+
+  // Pixabay photo bytes: 1-year TTL cache.
+  if (isPixabayImage(url)) {
     event.respondWith(pixabayHandler(request));
     return;
   }

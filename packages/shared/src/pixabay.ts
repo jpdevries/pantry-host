@@ -11,9 +11,11 @@
  * render a "Photo by {user} on Pixabay" overlay for transparency and
  * visual consistency, but it's not a ToS requirement (unlike Unsplash).
  *
- * Rate limit: 100 req/min on the free tier, tied to the API key. Our
- * per-recipe cache pattern means the API only fires once per recipe per
- * browser, ever — subsequent renders read from localStorage.
+ * Rate limit: 100 req/min on the free tier, tied to the API key. Lookups
+ * run a few at a time and pause when Pixabay says the limit is reached. A
+ * found photo is remembered per recipe in localStorage, so the API is only
+ * asked again when its link stops working: Pixabay's image links expire,
+ * within about a day.
  *
  * CORS: confirmed open (`access-control-allow-origin: *`) so browser
  * clients can call it directly from both packages. No proxy through any
@@ -43,11 +45,16 @@ export interface PixabayHit {
   failed?: false;
 }
 
-/** A recipe we've already queried and failed to find a match for. */
+/** A recipe Pixabay has no usable photo for. Asked again after MISS_TTL_MS. */
 export interface PixabayMiss {
   failed: true;
   at: number;
+  /** Set on every miss saved now. Ones without it are from versions that also
+   *  saved a miss when Pixabay was busy or a link had expired: not trusted. */
+  noMatch?: true;
 }
+
+const MISS_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 1 week
 
 export type PixabayCacheEntry = PixabayHit | PixabayMiss;
 
@@ -91,7 +98,10 @@ export function loadPixabayCache(): PixabayCache {
 }
 
 export function getPixabayCacheEntry(recipeId: string): PixabayCacheEntry | null {
-  return loadPixabayCache()[recipeId] ?? null;
+  const entry = loadPixabayCache()[recipeId];
+  if (!entry) return null;
+  if (entry.failed && (!entry.noMatch || Date.now() - entry.at > MISS_TTL_MS)) return null;
+  return entry;
 }
 
 export function savePixabayCacheEntry(recipeId: string, entry: PixabayCacheEntry): void {
@@ -142,7 +152,7 @@ interface PixabayApiResponse {
 function buildSearchUrl(query: string, apiKey: string, withFoodCategory: boolean): string {
   const url = new URL(PIXABAY_SEARCH_ENDPOINT);
   url.searchParams.set('key', apiKey);
-  url.searchParams.set('q', query);
+  url.searchParams.set('q', query.slice(0, 100)); // Pixabay refuses longer ones
   url.searchParams.set('per_page', '3');
   url.searchParams.set('image_type', 'photo');
   url.searchParams.set('orientation', 'horizontal');
@@ -151,23 +161,62 @@ function buildSearchUrl(query: string, apiKey: string, withFoodCategory: boolean
   return url.toString();
 }
 
-async function fetchSearch(url: string): Promise<PixabayApiResponse | null> {
-  const res = await fetch(url);
-  // Pixabay returns HTTP 400 (with body "[ERROR 400] Invalid or missing
-  // API key") when the key is rejected, not 401/403. We treat 400, 401,
-  // and 403 all as "rejected key" so the caller can surface the error.
-  if (res.status === 400 || res.status === 401 || res.status === 403) {
-    throw new Error(`Pixabay rejected the API key (HTTP ${res.status}).`);
+/** Pixabay's rate limit is reached; lookups can go on at `retryAt`. */
+export class PixabayBusyError extends Error {
+  constructor(readonly retryAt: number) {
+    super('Pixabay rate limit reached.');
   }
-  if (!res.ok) {
-    // 429 / 5xx / network — swallow as "no match right now"
-    return null;
+}
+
+const BUSY_PAUSE_MS = 60_000; // the limit counts requests per minute
+const MAX_CONCURRENT = 6;
+let busyUntil = 0;
+let rejectedKey: string | null = null;
+let running = 0;
+const waiting: Array<() => void> = [];
+
+/** Run `task` once fewer than MAX_CONCURRENT others are running, so a page of
+ *  cards can't send dozens of requests past the limit before the first refusal
+ *  comes back. */
+async function inTurn<T>(task: () => Promise<T>): Promise<T> {
+  if (running >= MAX_CONCURRENT) await new Promise<void>((resolve) => waiting.push(resolve));
+  else running++;
+  try {
+    return await task();
+  } finally {
+    const next = waiting.shift();
+    if (next) next(); // takes over this turn
+    else running--;
   }
+}
+
+function rejectedKeyError(): Error {
+  return new Error('Pixabay rejected the API key.');
+}
+
+async function fetchSearch(query: string, apiKey: string, withFoodCategory: boolean): Promise<PixabayApiResponse> {
+  if (apiKey === rejectedKey) throw rejectedKeyError();
+  if (Date.now() < busyUntil) throw new PixabayBusyError(busyUntil);
+  // Past the browser's HTTP cache: Pixabay lets it keep an answer for a day,
+  // by when the links in it may have expired.
+  const res = await fetch(buildSearchUrl(query, apiKey, withFoodCategory), { cache: 'reload' });
+  if (res.status === 429) {
+    busyUntil = Date.now() + BUSY_PAUSE_MS;
+    throw new PixabayBusyError(busyUntil);
+  }
+  // A bad key is an HTTP 400 ("[ERROR 400] Invalid or missing API key"), and
+  // so is a query Pixabay won't take.
+  if (res.status === 401 || res.status === 403 || (res.status === 400 && /api key/i.test(await res.text()))) {
+    rejectedKey = apiKey;
+    throw rejectedKeyError();
+  }
+  if (res.status === 400) return { total: 0, totalHits: 0, hits: [] };
+  if (!res.ok) throw new Error(`Pixabay answered HTTP ${res.status}.`);
   return (await res.json()) as PixabayApiResponse;
 }
 
-function firstPhotoHit(response: PixabayApiResponse | null): PixabayApiHit | null {
-  if (!response || !response.hits || response.hits.length === 0) return null;
+function firstPhotoHit(response: PixabayApiResponse): PixabayApiHit | null {
+  if (!response.hits || response.hits.length === 0) return null;
   // Prefer an actual photo over illustration/vector when the pool has mixed types.
   const photo = response.hits.find((h) => h.type === 'photo');
   return photo ?? response.hits[0];
@@ -178,24 +227,19 @@ function firstPhotoHit(response: PixabayApiResponse | null): PixabayApiHit | nul
  * Two-phase search: first try `category=food`, then fall back to the
  * unfiltered query if the food category yields zero results.
  *
- * Returns null on no-match or retryable failure. Throws on 401/403 so
- * the caller can distinguish "invalid key" from "no match".
+ * Returns null only when Pixabay has no match. Throws when it couldn't
+ * answer (PixabayBusyError at the rate limit; otherwise offline, down or a
+ * rejected key), which says nothing about the recipe: don't save a miss.
  */
 export async function searchPixabayPhoto(
   query: string,
   apiKey: string,
 ): Promise<PixabayHit | null> {
-  // Phase 1: food-category search
-  const foodUrl = buildSearchUrl(query, apiKey, true);
-  const foodResponse = await fetchSearch(foodUrl);
-  let hit = firstPhotoHit(foodResponse);
-
-  // Phase 2: fallback without category filter
-  if (!hit) {
-    const bareUrl = buildSearchUrl(query, apiKey, false);
-    const bareResponse = await fetchSearch(bareUrl);
-    hit = firstPhotoHit(bareResponse);
-  }
+  const hit = await inTurn(
+    async () =>
+      firstPhotoHit(await fetchSearch(query, apiKey, true)) ??
+      firstPhotoHit(await fetchSearch(query, apiKey, false)),
+  );
 
   if (!hit) return null;
 

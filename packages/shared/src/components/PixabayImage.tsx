@@ -3,9 +3,9 @@
  *
  * Renders a 16:9 landscape photo queried by recipe title, with courtesy
  * photographer attribution overlaid at the bottom. Per-recipe cache in
- * localStorage means a given recipe is only ever queried once per
- * browser. Negative results (no match, rate limit, bad key) are also
- * cached so we don't re-hit the API on every render.
+ * localStorage means a recipe is only queried again when its photo's
+ * link has expired. "No match" is remembered for a week; a rate limit,
+ * outage or bad key isn't, because it says nothing about the recipe.
  *
  * Pixabay's Content License makes attribution optional, but we still
  * render the "Photo by {user} on Pixabay" overlay for transparency
@@ -23,6 +23,7 @@ import {
   getPixabayCacheEntry,
   savePixabayCacheEntry,
   withPixabayUtm,
+  PixabayBusyError,
   PIXABAY_ROOT_ATTRIBUTION,
   type PixabayHit,
 } from '../pixabay';
@@ -47,9 +48,9 @@ interface Props {
 }
 
 type State =
-  | { status: 'idle' }
   | { status: 'loading' }
-  | { status: 'hit'; hit: PixabayHit }
+  /** `remembered`: from the cache, so its link may have expired. */
+  | { status: 'hit'; hit: PixabayHit; remembered: boolean }
   | { status: 'miss' };
 
 // Sessions-scoped flag so we only console.warn once per reload when a
@@ -59,38 +60,36 @@ let warnedThisSession = false;
 export default function PixabayImage({ recipe, apiKey, alt, hidePlaceholder, inCard }: Props) {
   const [state, setState] = useState<State>(() => {
     const cached = getPixabayCacheEntry(recipe.id);
-    if (!cached) return { status: 'idle' };
+    if (!cached) return { status: 'loading' };
     if (cached.failed) return { status: 'miss' };
-    return { status: 'hit', hit: cached };
+    return { status: 'hit', hit: cached, remembered: true };
   });
 
   useEffect(() => {
-    if (state.status !== 'idle' && state.status !== 'loading') return;
+    if (state.status !== 'loading') return;
     let cancelled = false;
-    setState({ status: 'loading' });
-    searchPixabayPhoto(recipe.title, apiKey)
-      .then((hit) => {
-        if (cancelled) return;
-        if (hit) {
-          savePixabayCacheEntry(recipe.id, hit);
-          setState({ status: 'hit', hit });
-        } else {
-          savePixabayCacheEntry(recipe.id, { failed: true, at: Date.now() });
-          setState({ status: 'miss' });
-        }
-      })
-      .catch((err) => {
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const lookUp = async () => {
+      try {
+        const hit = await searchPixabayPhoto(recipe.title, apiKey);
+        // Saved even if the card is gone by now: the request is already spent.
+        savePixabayCacheEntry(recipe.id, hit ?? { failed: true, at: Date.now(), noMatch: true });
+        if (!cancelled) setState(hit ? { status: 'hit', hit, remembered: false } : { status: 'miss' });
+      } catch (err) {
         if (cancelled) return;
         if (!warnedThisSession) {
           // eslint-disable-next-line no-console
           console.warn('[pixabay]', (err as Error).message);
           warnedThisSession = true;
         }
-        savePixabayCacheEntry(recipe.id, { failed: true, at: Date.now() });
-        setState({ status: 'miss' });
-      });
+        if (err instanceof PixabayBusyError) retry = setTimeout(lookUp, err.retryAt - Date.now() + 1000);
+        else setState({ status: 'miss' });
+      }
+    };
+    lookUp();
     return () => {
       cancelled = true;
+      clearTimeout(retry);
     };
   }, [state.status, recipe.id, recipe.title, apiKey]);
 
@@ -106,15 +105,16 @@ export default function PixabayImage({ recipe, apiKey, alt, hidePlaceholder, inC
             className="w-full h-full object-cover"
             loading="lazy"
             onError={() => {
-              // Upstream photo URL is dead (Pixabay rotates / removes images
-              // even when the API still returns the metadata). Transition to
-              // miss + persist the failure so we don't keep retrying — and
-              // so the rest of the component (attribution overlay) tears
-              // down. Without this the box stays mounted as "blank space
-              // with photographer credit", which looks broken. The detail-
-              // page parent reserves an aspect-[16/9] skeleton box so the
-              // tear-down doesn't shift layout.
-              savePixabayCacheEntry(recipe.id, { failed: true, at: Date.now() });
+              // Pixabay's links expire, so ask for a new one. If a link we
+              // just got fails too, settle for no photo: the attribution
+              // overlay goes with it, where "blank space with photographer
+              // credit" would look broken. The detail page reserves an
+              // aspect-[16/9] box, so that doesn't shift the layout.
+              if (state.remembered) {
+                setState({ status: 'loading' });
+                return;
+              }
+              savePixabayCacheEntry(recipe.id, { failed: true, at: Date.now(), noMatch: true });
               setState({ status: 'miss' });
             }}
           />
@@ -151,7 +151,7 @@ export default function PixabayImage({ recipe, apiKey, alt, hidePlaceholder, inC
     );
   }
 
-  // loading / idle / miss → placeholder (or nothing on detail pages)
+  // loading / miss → placeholder (or nothing on detail pages)
   if (hidePlaceholder) return null;
   return (
     <div className="aspect-[16/9] flex items-center justify-center bg-[var(--color-bg-card)] text-[var(--color-text-secondary)] opacity-30">

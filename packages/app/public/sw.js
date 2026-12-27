@@ -36,7 +36,7 @@
  * | Other same-origin       | BUILD_CACHE     | Stale-while-revalidate (.ok only) |
  * | recipes.cooklang.org    | COOKLANG_CACHE  | Cache-first 24h TTL + revalidate  |
  * | recipe-api.com          | COOKLANG_CACHE  | Cache-first 24h TTL + revalidate  |
- * | pixabay.com/api/        | COOKLANG_CACHE  | Cache-first 24h TTL + revalidate  |
+ * | pixabay.com/api/        | —               | Ignored (its links expire)        |
  * | cdn.pixabay.com + /get/ | PIXABAY_CACHE   | Cache-first 1y TTL (immutable)    |
  * | feed.pantryhost.app     | FEED_CACHE      | Per-endpoint TTL + stale-on-err   |
  * | Other cross-origin      | —               | Ignored (passthrough)             |
@@ -136,7 +136,9 @@ function isCachedRecipeSource(url) {
   return false;
 }
 
-// Pixabay API JSON responses get the same 1-year TTL as Pixabay images.
+// Pixabay API answers aren't kept: the image links in them expire within about
+// a day, so an old answer only leads to dead photos. The found photo is
+// remembered per recipe in localStorage (see shared/pixabay.ts).
 function isPixabayApi(url) {
   return url.hostname === 'pixabay.com' && url.pathname.startsWith('/api');
 }
@@ -327,8 +329,11 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Pixabay API JSON + photo bytes: both use 1-year TTL cache.
-  if (isPixabayApi(url) || isPixabayImage(url)) {
+  // Pixabay searches go straight to the network, past every cache below.
+  if (isPixabayApi(url)) return;
+
+  // Pixabay photo bytes: 1-year TTL cache.
+  if (isPixabayImage(url)) {
     event.respondWith(pixabayHandler(request));
     return;
   }

@@ -2,6 +2,8 @@ import { useState, useEffect, useRef } from 'react';
 import { gql } from '@/lib/gql';
 import { useKitchen } from '@/lib/kitchen-context';
 import { listBlueskyRecipes, blueskyToRecipe, type ParsedRecipe, type BlueskyRecipeRecord } from '@pantry-host/shared/bluesky';
+import { useFeedSearch, type FeedRecord } from '@pantry-host/shared/search/feed-search';
+import FeedSearchForm from '@pantry-host/shared/components/FeedSearchForm';
 import ImportGrid, { captureActiveElement } from '@pantry-host/shared/components/ImportGrid';
 import PixabayImage from '@pantry-host/shared/components/PixabayImage';
 import { isBrowser, isServer } from '@pantry-host/shared/env';
@@ -21,6 +23,12 @@ interface FeedRecipe {
   recipe: ParsedRecipe;
   handle: string;
 }
+
+const toFeedRecipe = (r: FeedRecord<BlueskyRecipeRecord>): FeedRecipe => ({
+  atUri: r.atUri,
+  handle: r.handle,
+  recipe: blueskyToRecipe(r.value, r.atUri, r.handle),
+});
 
 const CREATE_RECIPE = `mutation(
   $title: String!, $instructions: String!, $ingredients: [RecipeIngredientInput!]!,
@@ -70,8 +78,15 @@ export default function BlueskyFeedBrowse() {
       .catch(() => {});
   }, []);
   const [search, setSearch] = useState('');
+  // The feed stays loaded behind the search results, so typing goes straight
+  // back to filtering it.
+  const feedSearch = useFeedSearch(toFeedRecipe);
+  const showingResults = feedSearch.isShowing(search);
+  const shown = showingResults ? feedSearch.items : recipes;
   const [activeFilters, setActiveFilters] = useState<Set<string>>(new Set());
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  // Kept apart from the lists: a selected card may come from an earlier search.
+  const selectedItems = useRef(new Map<string, FeedRecipe>());
   const [importing, setImporting] = useState(false);
   const [importProgress, setImportProgress] = useState<{ done: number; total: number } | null>(null);
   const [mode, setMode] = useState<'bulk' | 'browse'>(() => {
@@ -98,14 +113,10 @@ export default function BlueskyFeedBrowse() {
         const res = await fetch(`${FEED_RECIPES_API}?limit=${PAGE_SIZE}`);
         if (res.ok) {
           const data = (await res.json()) as {
-            recipes: Array<{ atUri: string; did: string; handle: string; value: BlueskyRecipeRecord; createdAt: string }>;
+            recipes: FeedRecord<BlueskyRecipeRecord>[];
             cursor: string | null;
           };
-          const converted: FeedRecipe[] = data.recipes.map((r) => ({
-            atUri: r.atUri,
-            handle: r.handle,
-            recipe: blueskyToRecipe(r.value, r.atUri, r.handle),
-          }));
+          const converted: FeedRecipe[] = data.recipes.map(toFeedRecipe);
           setRecipes(converted);
           setCursor(data.cursor);
           setLoading(false);
@@ -154,14 +165,10 @@ export default function BlueskyFeedBrowse() {
       const res = await fetch(`${FEED_RECIPES_API}?limit=${PAGE_SIZE}&cursor=${encodeURIComponent(cursor)}`);
       if (res.ok) {
         const data = (await res.json()) as {
-          recipes: Array<{ atUri: string; did: string; handle: string; value: BlueskyRecipeRecord; createdAt: string }>;
+          recipes: FeedRecord<BlueskyRecipeRecord>[];
           cursor: string | null;
         };
-        const converted: FeedRecipe[] = data.recipes.map((r) => ({
-          atUri: r.atUri,
-          handle: r.handle,
-          recipe: blueskyToRecipe(r.value, r.atUri, r.handle),
-        }));
+        const converted: FeedRecipe[] = data.recipes.map(toFeedRecipe);
         setRecipes((prev) => {
           focusIdxRef.current = prev.length;
           return [...prev, ...converted];
@@ -188,20 +195,31 @@ export default function BlueskyFeedBrowse() {
         target.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       }
     });
-  }, [recipes.length]);
+  }, [shown.length]);
+
+  function loadMoreResults() {
+    return feedSearch.loadMore((firstNew, added) => {
+      focusIdxRef.current = firstNew;
+      setAnnouncement(`Loaded ${added} more recipes, ${firstNew + added} of ${feedSearch.total}.`);
+    });
+  }
+  const busyLoadingMore = showingResults ? feedSearch.loadingMore : loadingMore;
 
   const categories = new Set<string>();
   const cuisines = new Set<string>();
-  for (const { recipe } of recipes) {
-    for (const tag of recipe.tags) {
+  // Active filters stay listed even when nothing shown has them, so they can
+  // always be turned off.
+  for (const tags of [...shown.map((r) => r.recipe.tags), [...activeFilters]]) {
+    for (const tag of tags) {
       const lower = tag.toLowerCase();
       if (['dinner', 'breakfast', 'lunch', 'snack', 'dessert', 'side', 'soup', 'entree', 'appetizer'].includes(lower)) categories.add(tag);
       else if (['american', 'italian', 'indian', 'mexican', 'japanese', 'chinese', 'thai', 'french', 'middle_eastern', 'korean', 'mediterranean'].includes(lower)) cuisines.add(tag);
     }
   }
 
-  const filtered = recipes.filter((r) => {
-    if (search) {
+  const filtered = shown.filter((r) => {
+    // Search results match already, sometimes only by an ingredient.
+    if (search && !showingResults) {
       const q = search.toLowerCase();
       if (!r.recipe.title.toLowerCase().includes(q) &&
           !r.recipe.tags.some((t) => t.toLowerCase().includes(q)) &&
@@ -224,7 +242,9 @@ export default function BlueskyFeedBrowse() {
     });
   }
 
-  function toggleSelect(atUri: string) {
+  function toggleSelect(item: FeedRecipe) {
+    const { atUri } = item;
+    selectedItems.current.set(atUri, item);
     setSelected((prev) => {
       const next = new Set(prev);
       next.has(atUri) ? next.delete(atUri) : next.add(atUri);
@@ -239,7 +259,7 @@ export default function BlueskyFeedBrowse() {
     setImportProgress({ done: 0, total: selected.size });
     let done = 0;
     for (const atUri of selected) {
-      const item = recipes.find((r) => r.atUri === atUri);
+      const item = selectedItems.current.get(atUri);
       if (!item) { done++; continue; }
       try {
         await gql(CREATE_RECIPE, {
@@ -270,24 +290,18 @@ export default function BlueskyFeedBrowse() {
   return (
     <>
       <p className="text-sm text-[var(--color-text-secondary)] mb-4">
-        Browsing {loading ? '…' : `${recipes.length} recipes from ${new Set(recipes.map((r) => r.handle)).size} publishers`} on AT Protocol
+        Browsing {loading ? '…' : `${shown.length} recipes from ${new Set(shown.map((r) => r.handle)).size} publishers`} on AT Protocol
       </p>
 
-      <div className="mb-4">
-        <label htmlFor="bsky-search" className="text-xs font-bold uppercase tracking-wider text-[var(--color-text-secondary)] mb-1 block">Search</label>
-        <input
-          id="bsky-search"
-          type="search"
-          list="bsky-suggestions"
-          placeholder="mushroom risotto"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          className="field-input w-full"
-        />
-        <datalist id="bsky-suggestions">
-          {[...categories, ...cuisines].map((tag) => <option key={tag} value={tag} />)}
-        </datalist>
-      </div>
+      <FeedSearchForm
+        id="bsky-search"
+        noun={{ one: 'recipe', many: 'recipes' }}
+        placeholder="mushroom risotto"
+        value={search}
+        onChange={setSearch}
+        feedSearch={feedSearch}
+        suggestions={[...categories, ...cuisines]}
+      />
 
       {(categories.size > 0 || cuisines.size > 0) && (
         <div className="mb-4 relative">
@@ -415,7 +429,7 @@ export default function BlueskyFeedBrowse() {
                       <input
                         type="checkbox"
                         checked={isSelected}
-                        onChange={() => toggleSelect(item.atUri)}
+                        onChange={() => toggleSelect(item)}
                         className="mt-1 w-4 h-4 shrink-0 accent-accent"
                       />
                       {titleBlock}
@@ -445,17 +459,17 @@ export default function BlueskyFeedBrowse() {
             </div>
           )}
 
-          {serverFeedAvailable && cursor && (
+          {(showingResults ? feedSearch.hasMore : serverFeedAvailable && cursor) && (
             <div className="mt-6 flex justify-center">
               <button
                 ref={loadMoreBtnRef}
                 type="button"
-                onClick={loadMore}
-                disabled={loadingMore}
-                aria-busy={loadingMore}
+                onClick={showingResults ? loadMoreResults : loadMore}
+                disabled={busyLoadingMore}
+                aria-busy={busyLoadingMore}
                 className="btn-secondary disabled:opacity-50"
               >
-                {loadingMore ? 'Loading…' : 'Load more'}
+                {busyLoadingMore ? 'Loading…' : 'Load more'}
               </button>
             </div>
           )}
@@ -466,8 +480,13 @@ export default function BlueskyFeedBrowse() {
         </>
       )}
 
-      {!loading && filtered.length === 0 && (
-        <p className="text-center text-[var(--color-text-secondary)] py-12">No recipes match your search.</p>
+      {/* When a search finds nothing, the line under the search box says so. */}
+      {!loading && filtered.length === 0 && !(showingResults && shown.length === 0) && (
+        <p className="text-center text-[var(--color-text-secondary)] py-12">
+          {search && !showingResults
+            ? `None of the ${recipes.length} recipes loaded here match. Search Bluesky looks through all of them.`
+            : 'No recipes match your filters.'}
+        </p>
       )}
 
       <p className="text-center text-xs text-[var(--color-text-secondary)] mt-8">

@@ -68,13 +68,45 @@ db.exec(`
   )
 `);
 db.exec(`CREATE INDEX IF NOT EXISTS recipes_did_idx ON recipes(did)`);
-db.exec(`CREATE INDEX IF NOT EXISTS recipes_collection_created_idx ON recipes(collection, created_at DESC, at_uri)`);
 db.exec(`CREATE INDEX IF NOT EXISTS recipes_name_idx ON recipes(name)`);
 
 // Add `inactive` column to publishers (idempotent — ignored if already present).
 try {
   db.exec(`ALTER TABLE recipe_publishers ADD COLUMN inactive INTEGER DEFAULT 0`);
 } catch { /* column already exists */ }
+
+// ── Feed order ───────────────────────────────────────────────
+// The feed is sorted by when a record was last shared. `createdAt` is when the
+// recipe was first written, often long before it was published, so sorting by
+// it buried newly shared recipes hundreds of places down.
+
+/**
+ * When a record was last shared: `updatedAt`, which publishers set each time
+ * they write the record, or `createdAt` if that is later or the only one.
+ * Always the same ISO format, because the feed compares these as text, and
+ * never in the future, so a wrong date can't hold the top of the feed.
+ */
+function sharedAtOf(record: Record<string, unknown>): string {
+  const now = Date.now();
+  const dates = [record.updatedAt, record.createdAt]
+    .map((d) => (typeof d === 'string' ? Date.parse(d) : NaN))
+    .filter((t) => !Number.isNaN(t));
+  return new Date(dates.length ? Math.min(Math.max(...dates), now) : now).toISOString();
+}
+
+try {
+  db.exec(`ALTER TABLE recipes ADD COLUMN shared_at TEXT`);
+} catch { /* column already exists */ }
+// Fill in rows stored by a release that didn't have the column.
+db.transaction(() => {
+  const rows = db.prepare(`SELECT at_uri, value FROM recipes WHERE shared_at IS NULL`)
+    .all() as Array<{ at_uri: string; value: string }>;
+  const fill = db.prepare(`UPDATE recipes SET shared_at = ? WHERE at_uri = ?`);
+  for (const row of rows) fill.run(sharedAtOf(JSON.parse(row.value)), row.at_uri);
+  if (rows.length) console.log(`[db] set shared_at on ${rows.length} records`);
+})();
+db.exec(`CREATE INDEX IF NOT EXISTS recipes_collection_shared_idx ON recipes(collection, shared_at DESC, at_uri DESC)`);
+db.exec(`DROP INDEX IF EXISTS recipes_collection_created_idx`);
 
 const getCursor = db.prepare('SELECT time_us FROM jetstream_cursor WHERE id = 1');
 const setCursorStmt = db.prepare(
@@ -97,13 +129,14 @@ const decrementStmt = db.prepare(`
 
 // ── Prepared statements for the recipes table ──
 const upsertRecipeStmt = db.prepare(`
-  INSERT INTO recipes (at_uri, did, collection, rkey, cid, value, name, created_at, indexed_at)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+  INSERT INTO recipes (at_uri, did, collection, rkey, cid, value, name, created_at, shared_at, indexed_at)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
   ON CONFLICT(at_uri) DO UPDATE SET
     cid = excluded.cid,
     value = excluded.value,
     name = excluded.name,
     created_at = excluded.created_at,
+    shared_at = excluded.shared_at,
     indexed_at = datetime('now')
 `);
 const recipeExistsStmt = db.prepare(`SELECT 1 FROM recipes WHERE at_uri = ?`);
@@ -286,6 +319,7 @@ async function handleCommit(event: JetstreamEvent) {
     JSON.stringify(record),
     typeof record.name === 'string' ? record.name : null,
     typeof record.createdAt === 'string' ? record.createdAt : new Date().toISOString(),
+    sharedAtOf(record),
   );
   upsertStmt.run(did, handle, isNew ? 1 : 0);
   recipesFound++;
@@ -461,7 +495,7 @@ async function backfillRecordsForDid(did: string, collection: string) {
           : new Date().toISOString();
         upsertRecipeStmt.run(
           atUri, did, collection, rkey, r.cid,
-          JSON.stringify(r.value), name, createdAt,
+          JSON.stringify(r.value), name, createdAt, sharedAtOf(r.value),
         );
         fetched++;
       } catch (err) {
@@ -626,26 +660,27 @@ app.get('/api/plu', (req, res) => {
 
 // ── Aggregated recipes feed ────────────────────────────────────
 // Single endpoint returning full record bodies across all publishers so
-// clients don't have to fan out to each PDS. Cursor-paginated.
+// clients don't have to fan out to each PDS. Most recently shared first,
+// cursor-paginated.
 
 const listRecipesFirstPageStmt = db.prepare(`
-  SELECT r.at_uri, r.did, p.handle, r.collection, r.rkey, r.cid, r.value, r.created_at
+  SELECT r.at_uri, r.did, p.handle, r.collection, r.rkey, r.cid, r.value, r.created_at, r.shared_at
   FROM recipes r
   JOIN recipe_publishers p ON p.did = r.did
   WHERE r.collection = ?
     AND (p.inactive = 0 OR p.inactive IS NULL)
-  ORDER BY r.created_at DESC, r.at_uri DESC
+  ORDER BY r.shared_at DESC, r.at_uri DESC
   LIMIT ?
 `);
 
 const listRecipesPagedStmt = db.prepare(`
-  SELECT r.at_uri, r.did, p.handle, r.collection, r.rkey, r.cid, r.value, r.created_at
+  SELECT r.at_uri, r.did, p.handle, r.collection, r.rkey, r.cid, r.value, r.created_at, r.shared_at
   FROM recipes r
   JOIN recipe_publishers p ON p.did = r.did
   WHERE r.collection = ?
     AND (p.inactive = 0 OR p.inactive IS NULL)
-    AND (r.created_at < ? OR (r.created_at = ? AND r.at_uri < ?))
-  ORDER BY r.created_at DESC, r.at_uri DESC
+    AND (r.shared_at < ? OR (r.shared_at = ? AND r.at_uri < ?))
+  ORDER BY r.shared_at DESC, r.at_uri DESC
   LIMIT ?
 `);
 
@@ -654,9 +689,9 @@ app.get('/api/recipes', (req, res) => {
   const limit = Math.min(Math.max(parseInt((req.query.limit as string) || '50', 10), 1), 100);
   const cursor = req.query.cursor as string | undefined;
 
-  let rows: Array<{ at_uri: string; did: string; handle: string; collection: string; rkey: string; cid: string; value: string; created_at: string }>;
+  let rows: Array<{ at_uri: string; did: string; handle: string; collection: string; rkey: string; cid: string; value: string; created_at: string; shared_at: string }>;
   if (cursor) {
-    // Cursor format: "<createdAt>|<atUri>"
+    // Cursor format: "<sharedAt>|<atUri>"
     const sep = cursor.indexOf('|');
     if (sep === -1) {
       res.status(400).json({ error: 'invalid cursor' });
@@ -678,10 +713,11 @@ app.get('/api/recipes', (req, res) => {
     cid: r.cid,
     value: JSON.parse(r.value),
     createdAt: r.created_at,
+    sharedAt: r.shared_at,
   }));
 
   const nextCursor = rows.length === limit
-    ? `${rows[rows.length - 1].created_at}|${rows[rows.length - 1].at_uri}`
+    ? `${rows[rows.length - 1].shared_at}|${rows[rows.length - 1].at_uri}`
     : null;
 
   res.setHeader('Cache-Control', 'public, max-age=30');

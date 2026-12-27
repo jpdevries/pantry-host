@@ -160,7 +160,9 @@ function isPixabayImage(url) {
  */
 function feedApiTtl(url) {
   if (url.hostname !== 'feed.pantryhost.app') return 0;
-  if (url.pathname === '/api/recipes') return FEED_RECIPES_TTL_MS;
+  // Searches (`?q=`) aren't kept: each would add a page of records, and what
+  // someone searched for shouldn't stay on the device.
+  if (url.pathname === '/api/recipes') return url.searchParams.has('q') ? 0 : FEED_RECIPES_TTL_MS;
   if (url.pathname === '/api/handles') return FEED_HANDLES_TTL_MS;
   if (url.pathname === '/api/markets') return FEED_MARKETS_TTL_MS;
   return 0;

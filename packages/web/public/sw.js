@@ -244,6 +244,11 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  // Feed searches go straight to the network, past every cache below: each
+  // would add a page of records, and what someone searched for shouldn't stay
+  // on the device.
+  if (url.hostname === 'feed.pantryhost.app' && url.searchParams.has('q')) return;
+
   // feed.pantryhost.app JSON endpoints: per-endpoint TTL cache.
   const feedTtl = feedApiTtl(url);
   if (feedTtl > 0) {

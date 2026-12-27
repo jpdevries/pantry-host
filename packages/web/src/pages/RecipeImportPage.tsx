@@ -64,6 +64,7 @@ import OmniSearch from '@pantry-host/shared/components/OmniSearch';
 import { buildOmniAdapters } from '@pantry-host/shared/search/sources';
 import type { OmniResult, BlueskyOmniHit } from '@pantry-host/shared/search/types';
 import type { ParsedRecipe } from '@pantry-host/shared/search/importer';
+import { fetchFeedSearch } from '@pantry-host/shared/search/feed-search';
 import BlueskyFeedBrowse from './BlueskyFeedBrowse';
 
 const CREATE_MUTATION = `mutation(
@@ -1061,26 +1062,12 @@ export default function RecipeImportPage() {
     }
     return searchWikibooks(q, wbDataRef.current ?? []);
   }, []);
-  const blueskyFeedRef = useRef<Promise<BlueskyOmniHit[]> | null>(null);
   const blueskySearch = useCallback(async (q: string): Promise<BlueskyOmniHit[]> => {
-    if (!blueskyFeedRef.current) {
-      blueskyFeedRef.current = (async () => {
-        try {
-          const res = await fetch('https://feed.pantryhost.app/api/recipes?limit=100');
-          if (!res.ok) return [];
-          const data = (await res.json()) as { recipes: Array<{ atUri: string; handle: string; value: BlueskyRecipeRecord }> };
-          return data.recipes.map((r) => {
-            const parsed = blueskyToRecipe(r.value, r.atUri, r.handle);
-            return { atUri: r.atUri, title: parsed.title, image: parsed.photoUrl ?? null, tags: parsed.tags, handle: r.handle };
-          });
-        } catch {
-          return [];
-        }
-      })();
-    }
-    const all = await blueskyFeedRef.current;
-    const ql = q.toLowerCase();
-    return all.filter((h) => h.title.toLowerCase().includes(ql) || (h.tags ?? []).some((t) => t.toLowerCase().includes(ql)));
+    const { recipes } = await fetchFeedSearch<BlueskyRecipeRecord>({ query: q });
+    return recipes.map((r) => {
+      const parsed = blueskyToRecipe(r.value, r.atUri, r.handle);
+      return { atUri: r.atUri, title: parsed.title, image: parsed.photoUrl ?? null, tags: parsed.tags, handle: r.handle };
+    });
   }, []);
   const omniAdapters = useMemo(
     () => buildOmniAdapters({ recipeApiKey: omniRecipeApiKey, wikibooks: wikibooksSearch, bluesky: blueskySearch }),

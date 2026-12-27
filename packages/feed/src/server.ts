@@ -9,6 +9,8 @@
  * recipe.exchange. Now fully independent.
  *
  * API: GET  /api/handles  → JSON array of active recipe publishers
+ *      GET  /api/recipes  → the feed, most recently shared first; with
+ *                           ?q=… a search across every record
  *      GET  /health       → 200 { status: 'ok' } while events flow;
  *                           500 { status: 'stalled' } when the stream
  *                           has gone quiet (Fly's check restarts us)
@@ -146,6 +148,100 @@ const setPublisherInactiveStmt = db.prepare(
   `UPDATE recipe_publishers SET inactive = ? WHERE did = ?`,
 );
 const getPublisherStmt = db.prepare(`SELECT inactive FROM recipe_publishers WHERE did = ?`);
+
+// ── Search index ─────────────────────────────────────────────
+// Full-text index over every record, keyed by its rowid in `recipes`. Kept in
+// memory and rebuilt at startup, so it can't drift from the table and a
+// rollback has nothing to undo. It holds the index only, not a second copy of
+// the text: about 6 MB for 4,300 records, built in 0.2 s on half a CPU.
+//
+// `porter` matches word forms ("tomatoes" finds "tomato"), and accents are
+// ignored.
+db.pragma('temp_store = MEMORY');
+db.exec(`
+  CREATE VIRTUAL TABLE temp.recipe_search USING fts5(
+    name, tags, description, ingredients,
+    content='', contentless_delete=1,
+    tokenize="porter unicode61 remove_diacritics 2"
+  )
+`);
+const indexRecordStmt = db.prepare(`
+  INSERT OR REPLACE INTO temp.recipe_search (rowid, name, tags, description, ingredients)
+  VALUES (?, ?, ?, ?, ?)
+`);
+const unindexRecordStmt = db.prepare(
+  `DELETE FROM temp.recipe_search WHERE rowid IN (SELECT rowid FROM recipes WHERE at_uri = ?)`,
+);
+const unindexDidStmt = db.prepare(
+  `DELETE FROM temp.recipe_search WHERE rowid IN (SELECT rowid FROM recipes WHERE did = ?)`,
+);
+const recipeRowidStmt = db.prepare(`SELECT rowid FROM recipes WHERE at_uri = ?`);
+
+const strings = (v: unknown): string[] =>
+  (Array.isArray(v) ? v : [v]).filter((x): x is string => typeof x === 'string');
+
+/** Lexicon tokens as words: `exchange.recipe.defs#dietGlutenFree` → `Gluten Free`. */
+const tagWords = (tag: string) =>
+  tag
+    .replace(/^.*#/, '')
+    .replace(/^(diet|category|cuisine|cookingMethod)(?=[A-Z])/, '')
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .replace(/_/g, ' ');
+
+function indexRecord(rowid: number, record: Record<string, unknown>) {
+  const tags = [
+    record.keywords, record.recipeCategory, record.recipeCuisine,
+    record.cookingMethod, record.suitableForDiet,
+  ].flatMap(strings).map(tagWords);
+  indexRecordStmt.run(
+    rowid,
+    strings(record.name).join(' '),
+    // One per line, so words of neighbouring entries stay apart.
+    tags.join('\n'),
+    strings(record.text).join(' '),
+    strings(record.ingredients).join('\n'),
+  );
+}
+
+db.transaction(() => {
+  const started = Date.now();
+  let count = 0;
+  const page = db.prepare(`SELECT rowid, value FROM recipes WHERE rowid > ? ORDER BY rowid LIMIT 200`);
+  for (let last = 0; ; ) {
+    const rows = page.all(last) as Array<{ rowid: number; value: string }>;
+    if (!rows.length) break;
+    for (const row of rows) indexRecord(row.rowid, JSON.parse(row.value));
+    count += rows.length;
+    last = rows[rows.length - 1].rowid;
+  }
+  console.log(`[search] indexed ${count} records in ${Date.now() - started} ms`);
+})();
+
+/** Store a record, or its new version, in the table and the search index. */
+const storeRecord = db.transaction((
+  atUri: string, did: string, collection: string, rkey: string, cid: string,
+  record: Record<string, unknown>,
+) => {
+  upsertRecipeStmt.run(
+    atUri, did, collection, rkey, cid,
+    JSON.stringify(record),
+    typeof record.name === 'string' ? record.name : null,
+    typeof record.createdAt === 'string' ? record.createdAt : new Date().toISOString(),
+    sharedAtOf(record),
+  );
+  indexRecord((recipeRowidStmt.get(atUri) as { rowid: number }).rowid, record);
+});
+
+/** Returns whether there was a record to remove. */
+const removeRecord = db.transaction((atUri: string) => {
+  unindexRecordStmt.run(atUri);
+  return deleteRecipeStmt.run(atUri).changes > 0;
+});
+
+const removeRecordsByDid = db.transaction((did: string) => {
+  unindexDidStmt.run(did);
+  deleteRecipesByDidStmt.run(did);
+});
 
 // ── DID → PDS + handle resolution ────────────────────────────
 //
@@ -291,11 +387,12 @@ function subscribeUrl(cursorUs: number): string {
 async function handleCommit(event: JetstreamEvent) {
   const { did, collection, rkey, operation } = event;
   if (collection !== LEXICON_RECIPE && collection !== LEXICON_COLLECTION) return;
+  if (!rkey) return;
   const atUri = `at://${did}/${collection}/${rkey}`;
 
   if (operation === 'delete') {
     // Only count a delete that removed a row: a resume can replay it.
-    if (deleteRecipeStmt.run(atUri).changes > 0) {
+    if (removeRecord(atUri)) {
       decrementStmt.run(did);
       console.log(`[jetstream] deleted ${atUri}`);
     }
@@ -310,17 +407,7 @@ async function handleCommit(event: JetstreamEvent) {
   const handle = await resolveHandle(did);
   // Count a record once, not again for each edit or replay.
   const isNew = !recipeExistsStmt.get(atUri);
-  upsertRecipeStmt.run(
-    atUri,
-    did,
-    collection,
-    rkey,
-    cid,
-    JSON.stringify(record),
-    typeof record.name === 'string' ? record.name : null,
-    typeof record.createdAt === 'string' ? record.createdAt : new Date().toISOString(),
-    sharedAtOf(record),
-  );
+  storeRecord(atUri, did, collection, rkey, cid, record);
   upsertStmt.run(did, handle, isNew ? 1 : 0);
   recipesFound++;
   console.log(`[jetstream] ${operation} ${atUri}`);
@@ -335,7 +422,7 @@ async function handleAccount(event: JetstreamEvent) {
   if (account.active === false) {
     // Takedown/deactivation: hide publisher + remove their records.
     setPublisherInactiveStmt.run(1, did);
-    deleteRecipesByDidStmt.run(did);
+    removeRecordsByDid(did);
     console.log(`[jetstream] account ${account.status ?? 'inactive'}: ${did}`);
   } else if (account.active === true && publisher.inactive) {
     setPublisherInactiveStmt.run(0, did);
@@ -489,14 +576,7 @@ async function backfillRecordsForDid(did: string, collection: string) {
         // Parse rkey from at://did/collection/rkey
         const m = atUri.match(/^at:\/\/[^/]+\/[^/]+\/(.+)$/);
         const rkey = m?.[1] ?? '';
-        const name = typeof r.value.name === 'string' ? r.value.name : null;
-        const createdAt = typeof r.value.createdAt === 'string'
-          ? r.value.createdAt
-          : new Date().toISOString();
-        upsertRecipeStmt.run(
-          atUri, did, collection, rkey, r.cid,
-          JSON.stringify(r.value), name, createdAt, sharedAtOf(r.value),
-        );
+        storeRecord(atUri, did, collection, rkey, r.cid, r.value);
         fetched++;
       } catch (err) {
         console.error(`[backfill] failed to store ${r.uri}:`, err);
@@ -684,12 +764,87 @@ const listRecipesPagedStmt = db.prepare(`
   LIMIT ?
 `);
 
+interface FeedRow {
+  at_uri: string; did: string; handle: string; collection: string; rkey: string;
+  cid: string; value: string; created_at: string; shared_at: string;
+}
+
+const toFeedRecord = (r: FeedRow) => ({
+  atUri: r.at_uri,
+  did: r.did,
+  handle: r.handle,
+  collection: r.collection,
+  rkey: r.rkey,
+  cid: r.cid,
+  value: JSON.parse(r.value),
+  createdAt: r.created_at,
+  sharedAt: r.shared_at,
+});
+
+// Search: records with every word, best match first. Whole words come before
+// words that only start with the term ("pea" lists pea soup above peanuts),
+// then a match in the name counts most and one in the ingredients least.
+const SEARCH_FROM = `
+  FROM temp.recipe_search s
+  JOIN recipes r ON r.rowid = s.rowid
+  JOIN recipe_publishers p ON p.did = r.did
+  WHERE recipe_search MATCH @prefix
+    AND r.collection = @collection
+    AND (p.inactive = 0 OR p.inactive IS NULL)
+`;
+const searchRecipesStmt = db.prepare(`
+  SELECT r.at_uri, r.did, p.handle, r.collection, r.rkey, r.cid, r.value, r.created_at, r.shared_at
+  ${SEARCH_FROM}
+  ORDER BY
+    s.rowid IN (SELECT rowid FROM temp.recipe_search WHERE recipe_search MATCH @whole) DESC,
+    bm25(recipe_search, 10, 4, 2, 1), r.shared_at DESC, r.at_uri DESC
+  LIMIT @limit OFFSET @offset
+`);
+const countSearchStmt = db.prepare(`SELECT COUNT(*) AS n ${SEARCH_FROM}`);
+
+const MAX_QUERY_LENGTH = 200;
+const MAX_QUERY_WORDS = 10;
+
+/** What people type is words, never FTS5 syntax: each is quoted. */
+function searchTerms(q: string): string[] {
+  return (q.slice(0, MAX_QUERY_LENGTH).match(/[\p{L}\p{N}\p{M}]+/gu) ?? [])
+    .slice(0, MAX_QUERY_WORDS)
+    .map((word) => `"${word}"`);
+}
+
 app.get('/api/recipes', (req, res) => {
   const collection = (req.query.collection as string) || LEXICON_RECIPE;
   const limit = Math.min(Math.max(parseInt((req.query.limit as string) || '50', 10), 1), 100);
   const cursor = req.query.cursor as string | undefined;
 
-  let rows: Array<{ at_uri: string; did: string; handle: string; collection: string; rkey: string; cid: string; value: string; created_at: string; shared_at: string }>;
+  if (typeof req.query.q === 'string') {
+    // Cursor format: how many results to skip.
+    if (cursor !== undefined && !/^\d{1,6}$/.test(cursor)) {
+      res.status(400).json({ error: 'invalid cursor' });
+      return;
+    }
+    // What someone searched for is theirs: don't log it, and don't let a
+    // shared cache keep it.
+    res.setHeader('Cache-Control', 'private, max-age=30');
+    const terms = searchTerms(req.query.q);
+    if (!terms.length) {
+      res.json({ recipes: [], cursor: null, total: 0 });
+      return;
+    }
+    const offset = cursor ? parseInt(cursor, 10) : 0;
+    const match = { prefix: terms.map((t) => `${t}*`).join(' '), collection };
+    const found = searchRecipesStmt.all({ ...match, whole: terms.join(' '), limit, offset }) as FeedRow[];
+    const { n: total } = countSearchStmt.get(match) as { n: number };
+    const next = offset + found.length;
+    res.json({
+      recipes: found.map(toFeedRecord),
+      cursor: found.length && next < total ? String(next) : null,
+      total,
+    });
+    return;
+  }
+
+  let rows: FeedRow[];
   if (cursor) {
     // Cursor format: "<sharedAt>|<atUri>"
     const sep = cursor.indexOf('|');
@@ -699,22 +854,12 @@ app.get('/api/recipes', (req, res) => {
     }
     const cursorTime = cursor.slice(0, sep);
     const cursorUri = cursor.slice(sep + 1);
-    rows = listRecipesPagedStmt.all(collection, cursorTime, cursorTime, cursorUri, limit) as typeof rows;
+    rows = listRecipesPagedStmt.all(collection, cursorTime, cursorTime, cursorUri, limit) as FeedRow[];
   } else {
-    rows = listRecipesFirstPageStmt.all(collection, limit) as typeof rows;
+    rows = listRecipesFirstPageStmt.all(collection, limit) as FeedRow[];
   }
 
-  const recipes = rows.map((r) => ({
-    atUri: r.at_uri,
-    did: r.did,
-    handle: r.handle,
-    collection: r.collection,
-    rkey: r.rkey,
-    cid: r.cid,
-    value: JSON.parse(r.value),
-    createdAt: r.created_at,
-    sharedAt: r.shared_at,
-  }));
+  const recipes = rows.map(toFeedRecord);
 
   const nextCursor = rows.length === limit
     ? `${rows[rows.length - 1].shared_at}|${rows[rows.length - 1].at_uri}`

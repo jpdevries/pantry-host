@@ -2,6 +2,8 @@ import { useState, useEffect, useRef } from 'react';
 import { gql } from '@/lib/gql';
 import { listBlueskyCollections, type BlueskyCollectionRecord } from '@pantry-host/shared/bluesky';
 import { importBlueskyCollection } from '@pantry-host/shared/bluesky-import';
+import { useFeedSearch, type FeedRecord } from '@pantry-host/shared/search/feed-search';
+import FeedSearchForm from '@pantry-host/shared/components/FeedSearchForm';
 import ImportGrid, { captureActiveElement } from '@pantry-host/shared/components/ImportGrid';
 import { useKitchen } from '@/lib/kitchen-context';
 import { isBrowser, isServer } from '@pantry-host/shared/env';
@@ -24,6 +26,14 @@ interface FeedCollection {
   handle: string;
 }
 
+const toFeedCollection = (r: FeedRecord<BlueskyCollectionRecord>): FeedCollection => ({
+  atUri: r.atUri,
+  handle: r.handle,
+  name: r.value.name,
+  description: r.value.text ?? null,
+  recipeCount: r.value.recipes?.length ?? 0,
+});
+
 const BLUESKY_VIEWBOX = '0 0 600 530';
 const BLUESKY_PATH = 'M135.72 44.03C202.216 93.951 273.74 195.17 299.91 249.49c26.17-54.32 97.694-155.539 164.19-205.46C512.18 8.005 590 -19.728 590 69.04c0 17.726-10.155 148.928-16.111 170.208-20.703 73.984-96.144 92.854-163.25 81.433 117.262 19.96 147.131 86.084 82.654 152.208-122.385 125.621-175.86-31.511-189.563-71.807-2.512-7.387-3.687-10.832-3.69-7.905-.003-2.927-1.179.518-3.69 7.905-13.704 40.296-67.18 197.428-189.563 71.807-64.477-66.124-34.61-132.251 82.65-152.208-67.105 11.421-142.548-7.45-163.25-81.433C20.232 217.968 10.077 86.766 10.077 69.04c0-88.768 77.82-61.035 125.9-25.01z';
 
@@ -33,6 +43,11 @@ export default function BlueskyMenuFeedsPage() {
   const [collections, setCollections] = useState<FeedCollection[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
+  // The feed stays loaded behind the search results, so typing goes straight
+  // back to filtering it.
+  const feedSearch = useFeedSearch(toFeedCollection, COLLECTION_LEXICON);
+  const showingResults = feedSearch.isShowing(search);
+  const shown = showingResults ? feedSearch.items : collections;
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [importing, setImporting] = useState(false);
   const [importProgress, setImportProgress] = useState<{ done: number; total: number } | null>(null);
@@ -58,16 +73,10 @@ export default function BlueskyMenuFeedsPage() {
         const res = await fetch(`${FEED_RECIPES_API}?collection=${encodeURIComponent(COLLECTION_LEXICON)}&limit=${PAGE_SIZE}`);
         if (res.ok) {
           const data = (await res.json()) as {
-            recipes: Array<{ atUri: string; did: string; handle: string; value: BlueskyCollectionRecord; createdAt: string }>;
+            recipes: FeedRecord<BlueskyCollectionRecord>[];
             cursor: string | null;
           };
-          const converted: FeedCollection[] = data.recipes.map((r) => ({
-            atUri: r.atUri,
-            handle: r.handle,
-            name: r.value.name,
-            description: r.value.text ?? null,
-            recipeCount: r.value.recipes?.length ?? 0,
-          }));
+          const converted: FeedCollection[] = data.recipes.map(toFeedCollection);
           setCollections(converted);
           setCursor(data.cursor);
           setLoading(false);
@@ -116,16 +125,10 @@ export default function BlueskyMenuFeedsPage() {
       const res = await fetch(`${FEED_RECIPES_API}?collection=${encodeURIComponent(COLLECTION_LEXICON)}&limit=${PAGE_SIZE}&cursor=${encodeURIComponent(cursor)}`);
       if (res.ok) {
         const data = (await res.json()) as {
-          recipes: Array<{ atUri: string; did: string; handle: string; value: BlueskyCollectionRecord; createdAt: string }>;
+          recipes: FeedRecord<BlueskyCollectionRecord>[];
           cursor: string | null;
         };
-        const converted: FeedCollection[] = data.recipes.map((r) => ({
-          atUri: r.atUri,
-          handle: r.handle,
-          name: r.value.name,
-          description: r.value.text ?? null,
-          recipeCount: r.value.recipes?.length ?? 0,
-        }));
+        const converted: FeedCollection[] = data.recipes.map(toFeedCollection);
         setCollections((prev) => {
           focusIdxRef.current = prev.length;
           return [...prev, ...converted];
@@ -152,10 +155,18 @@ export default function BlueskyMenuFeedsPage() {
         target.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       }
     });
-  }, [collections.length]);
+  }, [shown.length]);
 
-  const filtered = collections.filter((c) => {
-    if (search) {
+  function loadMoreResults() {
+    return feedSearch.loadMore((firstNew, added) => {
+      focusIdxRef.current = firstNew;
+      setAnnouncement(`Loaded ${added} more menus, ${firstNew + added} of ${feedSearch.total}.`);
+    });
+  }
+  const busyLoadingMore = showingResults ? feedSearch.loadingMore : loadingMore;
+
+  const filtered = shown.filter((c) => {
+    if (search && !showingResults) {
       const q = search.toLowerCase();
       if (!c.name.toLowerCase().includes(q) &&
           !c.description?.toLowerCase().includes(q)) return false;
@@ -206,22 +217,18 @@ export default function BlueskyMenuFeedsPage() {
           <h1 id="bluesky-menus" className="text-3xl font-bold">Bluesky Menus</h1>
         </div>
         <p className="text-sm text-[var(--color-text-secondary)]">
-          Browsing {loading ? '…' : `${collections.length} menus from ${new Set(collections.map((c) => c.handle)).size} publishers`} on AT Protocol
+          Browsing {loading ? '…' : `${shown.length} menus from ${new Set(shown.map((c) => c.handle)).size} publishers`} on AT Protocol
         </p>
       </div>
 
-      {/* Search */}
-      <div className="mb-4">
-        <label htmlFor="bsky-menu-search" className="text-xs font-bold uppercase tracking-wider text-[var(--color-text-secondary)] mb-1 block">Search</label>
-        <input
-          id="bsky-menu-search"
-          type="search"
-          placeholder="weeknight dinners"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          className="field-input w-full"
-        />
-      </div>
+      <FeedSearchForm
+        id="bsky-menu-search"
+        noun={{ one: 'menu', many: 'menus' }}
+        placeholder="weeknight dinners"
+        value={search}
+        onChange={setSearch}
+        feedSearch={feedSearch}
+      />
 
       {/* Mode toggle */}
       <fieldset className="mb-6 card p-3 text-sm">
@@ -346,18 +353,18 @@ export default function BlueskyMenuFeedsPage() {
             </div>
           )}
 
-          {serverFeedAvailable && cursor && (
+          {(showingResults ? feedSearch.hasMore : serverFeedAvailable && cursor) && (
             <div className="mt-6 flex justify-center">
               <button
                 ref={loadMoreBtnRef}
                 type="button"
-                onClick={loadMore}
-                disabled={loadingMore}
-                aria-busy={loadingMore}
+                onClick={showingResults ? loadMoreResults : loadMore}
+                disabled={busyLoadingMore}
+                aria-busy={busyLoadingMore}
                 aria-describedby="bluesky-menus"
                 className="btn-secondary disabled:opacity-50"
               >
-                {loadingMore ? 'Loading…' : 'Load more'}
+                {busyLoadingMore ? 'Loading…' : 'Load more'}
               </button>
             </div>
           )}
@@ -368,8 +375,11 @@ export default function BlueskyMenuFeedsPage() {
         </>
       )}
 
-      {!loading && filtered.length === 0 && (
-        <p className="text-center text-[var(--color-text-secondary)] py-12">No menus match your search.</p>
+      {/* When a search finds nothing, the line under the search box says so. */}
+      {!loading && filtered.length === 0 && !showingResults && (
+        <p className="text-center text-[var(--color-text-secondary)] py-12">
+          {`None of the ${collections.length} menus loaded here match. Search Bluesky looks through all of them.`}
+        </p>
       )}
 
       {/* Footer */}

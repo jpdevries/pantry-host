@@ -19,7 +19,7 @@
 
 import express from 'express';
 import Database from 'better-sqlite3';
-import { Firehose } from '@atproto/sync';
+import { Firehose, MemoryRunner } from '@atproto/sync';
 import { lookupPluByName, lookupPluByCode, isPluCode } from './plu';
 
 const PORT = parseInt(process.env.PORT || '3002', 10);
@@ -108,9 +108,6 @@ const deleteRecipesByDidStmt = db.prepare(`DELETE FROM recipes WHERE did = ?`);
 const setPublisherInactiveStmt = db.prepare(
   `UPDATE recipe_publishers SET inactive = ? WHERE did = ?`,
 );
-const updatePublisherHandleStmt = db.prepare(
-  `UPDATE recipe_publishers SET handle = ?, last_seen = datetime('now') WHERE did = ?`,
-);
 
 function savedCursor(): number | undefined {
   const row = getCursor.get() as { seq: number } | undefined;
@@ -129,11 +126,14 @@ interface IdentityCacheEntry { pds: string; handle: string; expires: number; }
 const identityCache = new Map<string, IdentityCacheEntry>();
 
 const FALLBACK_PDS = 'https://bsky.social';
+// The event that needs a lookup holds the resume cursor until it is done,
+// so a lookup that never answers must give up.
+const LOOKUP_TIMEOUT_MS = 10_000;
 
 async function fetchDidDocument(did: string): Promise<{ service?: Array<{ id: string; type: string; serviceEndpoint: string }> } | null> {
   try {
     if (did.startsWith('did:plc:')) {
-      const res = await fetch(`https://plc.directory/${encodeURIComponent(did)}`);
+      const res = await fetch(`https://plc.directory/${encodeURIComponent(did)}`, { signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS) });
       if (!res.ok) return null;
       return await res.json();
     }
@@ -143,7 +143,7 @@ async function fetchDidDocument(did: string): Promise<{ service?: Array<{ id: st
       const host = parts[0];
       const path = parts.slice(1).join('/');
       const url = path ? `https://${host}/${path}/did.json` : `https://${host}/.well-known/did.json`;
-      const res = await fetch(url);
+      const res = await fetch(url, { signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS) });
       if (!res.ok) return null;
       return await res.json();
     }
@@ -162,7 +162,7 @@ async function resolveIdentity(did: string): Promise<IdentityCacheEntry> {
 
   let handle = did;
   try {
-    const res = await fetch(`${pds}/xrpc/com.atproto.repo.describeRepo?repo=${encodeURIComponent(did)}`);
+    const res = await fetch(`${pds}/xrpc/com.atproto.repo.describeRepo?repo=${encodeURIComponent(did)}`, { signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS) });
     if (res.ok) handle = ((await res.json()) as { handle?: string }).handle || did;
   } catch {}
 
@@ -187,16 +187,45 @@ let recipesFound = 0;
 // connect time (not 0) so a fresh boot isn't reported as stalled before
 // the first event arrives.
 let lastEventAt = 0;
+// Resume position: every event up to and including this seq has been
+// handled. `savedSeq` is the copy on disk.
 let lastSeq: number | undefined;
+let savedSeq: number | undefined;
 let firehose: Firehose | null = null;
+let runner: CountingRunner | null = null;
 
-// A healthy relay tail delivers identity/account events network-wide
-// every few seconds — 90s of silence means the socket is dead, not idle.
+// The relay sends hundreds of events a second network-wide, so 90s of
+// silence means the socket is dead, not idle.
 const STALE_MS = 90_000;
 const WATCHDOG_INTERVAL_MS = 30_000;
+// How often the resume position goes to disk. A crash replays at most
+// this much, and replays are harmless: every write here is an upsert or
+// a delete by AT URI.
+const CURSOR_SAVE_INTERVAL_MS = 5_000;
+// The library reads the socket without waiting for our handlers, so when
+// events arrive faster than this machine handles them (catching up after
+// an outage) they pile up in memory. Past this many we drop the
+// connection and resume from the cursor, which loses nothing.
+const MAX_PENDING_EVENTS = 10_000;
+
+/** MemoryRunner that also knows how many events are waiting to be handled. */
+class CountingRunner extends MemoryRunner {
+  pending = 0;
+  async trackEvent(did: string, seq: number, handler: () => Promise<void>) {
+    this.pending++;
+    try {
+      await super.trackEvent(did, seq, handler);
+    } finally {
+      this.pending--;
+    }
+  }
+}
 
 function saveCursor() {
-  if (lastSeq) setCursorStmt.run(lastSeq);
+  if (lastSeq && lastSeq !== savedSeq) {
+    setCursorStmt.run(lastSeq);
+    savedSeq = lastSeq;
+  }
 }
 
 function connectFirehose() {
@@ -204,9 +233,35 @@ function connectFirehose() {
   console.log(`[firehose] Starting from cursor: ${cursor ?? 'latest'}`);
   lastEventAt = Date.now();
 
+  // The library takes its resume position from a runner. It has no
+  // `cursor` option: the one this file used to pass was ignored, so every
+  // restart, and every reconnect after a dropped socket, began at "now"
+  // and whatever was published in between never reached the index. The
+  // runner reports the highest seq up to which every event on the network
+  // has been handled, so the position moves on even when nobody publishes
+  // a recipe, and the library asks it for that position each time it
+  // reconnects.
+  let sawFirst = false;
+  const thisRunner = new CountingRunner({
+    startCursor: cursor,
+    setCursor: async (seq) => {
+      // A connection we already replaced may still be finishing an event.
+      if (runner !== thisRunner) return;
+      if (!sawFirst) {
+        sawFirst = true;
+        console.log(`[firehose] first event seq ${seq}, asked for ${cursor ?? 'latest'}`);
+      }
+      lastSeq = seq;
+      lastEventAt = Date.now();
+    },
+  });
+  runner = thisRunner;
+
   firehose = new Firehose({
-    relay: FIREHOSE_URL,
-    cursor,
+    // `service`, not `relay`: under the old name FIREHOSE_URL was ignored
+    // and the library's default (the same address) was used.
+    service: FIREHOSE_URL,
+    runner: thisRunner,
     // Only surface events for the collections we care about — the relay
     // doesn't actually filter on the wire, but this skips our handler for
     // everything else and dramatically cuts CPU/DB work.
@@ -215,10 +270,13 @@ function connectFirehose() {
     // create event. Record data itself is trustless either way — we're not
     // authenticating on behalf of users.
     unauthenticatedCommits: true,
-    unauthenticatedHandles: true,
+    // Identity events need an idResolver, which we don't pass, so parsing
+    // each one threw (about 25 errors a second in the log) and none ever
+    // reached the handler. Handles are refreshed by resolveHandle() the
+    // next time a publisher's record arrives.
+    excludeIdentity: true,
     handleEvent: async (event: any) => {
       eventsProcessed++;
-      lastEventAt = Date.now();
 
       if (event.event === 'create' || event.event === 'update') {
         const collection = event.collection;
@@ -263,16 +321,12 @@ function connectFirehose() {
         const collection = event.collection;
         if (collection === LEXICON_RECIPE || collection === LEXICON_COLLECTION) {
           const atUri = `at://${event.did}/${collection}/${event.rkey}`;
-          deleteRecipeStmt.run(atUri);
-          decrementStmt.run(event.did);
-          console.log(`[firehose] deleted ${atUri}`);
-        }
-      } else if (event.event === 'identity') {
-        // Handle change or did doc update — refresh our stored handle.
-        if (event.handle && typeof event.handle === 'string') {
-          updatePublisherHandleStmt.run(event.handle, event.did);
-          const cached = identityCache.get(event.did);
-          if (cached) identityCache.set(event.did, { ...cached, handle: event.handle });
+          // Only count a delete that removed a row: after a resume the
+          // relay can send the same delete again.
+          if (deleteRecipeStmt.run(atUri).changes > 0) {
+            decrementStmt.run(event.did);
+            console.log(`[firehose] deleted ${atUri}`);
+          }
         }
       } else if (event.event === 'account') {
         // Takedown/deactivation: hide publisher + remove their records.
@@ -285,15 +339,6 @@ function connectFirehose() {
           console.log(`[firehose] account reactivated: ${event.did}`);
         }
       }
-
-      // Track the seq on every event; persist periodically (every 1000
-      // events) and on shutdown/reconnect. The event carries `seq` per
-      // @atproto/sync types; older versions exposed `cursor`.
-      const seq = event.seq ?? event.cursor;
-      if (seq) lastSeq = seq;
-      if (seq && eventsProcessed % 1000 === 0) {
-        setCursorStmt.run(seq);
-      }
     },
     onError: (err: Error) => {
       console.error('[firehose] Error:', err);
@@ -304,8 +349,30 @@ function connectFirehose() {
   console.log('[firehose] Subscription started');
 }
 
+/** Drop the current connection and resume from the last handled event. */
+function reconnectFirehose(reason: string) {
+  console.warn(`[firehose] ${reason} — reconnecting`);
+  const oldFirehose = firehose;
+  const oldRunner = runner;
+  // Detach first so the old connection can no longer move the cursor.
+  runner = null;
+  saveCursor();
+  oldFirehose?.destroy().catch((err) => {
+    console.warn('[firehose] destroy failed (continuing to reconnect):', err);
+  });
+  oldRunner?.destroy().catch(() => { /* its queue is being dropped anyway */ });
+  connectFirehose();
+}
+
 function startFirehose() {
   connectFirehose();
+
+  setInterval(() => {
+    saveCursor();
+    if (runner && runner.pending > MAX_PENDING_EVENTS) {
+      reconnectFirehose(`${runner.pending} events waiting to be handled`);
+    }
+  }, CURSOR_SAVE_INTERVAL_MS).unref();
 
   // Watchdog — the websocket can die without an error or close event
   // ever reaching us (observed in prod: index went stale for 3 weeks
@@ -315,23 +382,15 @@ function startFirehose() {
   setInterval(() => {
     const quietMs = Date.now() - lastEventAt;
     if (quietMs < STALE_MS) return;
-    console.warn(`[firehose] no events for ${Math.round(quietMs / 1000)}s — reconnecting`);
-    saveCursor();
-    try {
-      firehose?.destroy();
-    } catch (err) {
-      console.warn('[firehose] destroy failed (continuing to reconnect):', err);
-    }
-    connectFirehose();
+    reconnectFirehose(`no events for ${Math.round(quietMs / 1000)}s`);
   }, WATCHDOG_INTERVAL_MS).unref();
 
   // Persist cursor on shutdown — actually save it, not just say so.
   const shutdown = (signal: string) => {
     console.log(`[firehose] ${signal} received, saving cursor ${lastSeq ?? '(none)'}…`);
+    runner = null;
     saveCursor();
-    try {
-      firehose?.destroy();
-    } catch { /* already dead */ }
+    firehose?.destroy().catch(() => { /* already dead */ });
     db.close();
     process.exit(0);
   };
@@ -434,8 +493,8 @@ app.use((_req, res, next) => {
 });
 
 app.get('/health', (_req, res) => {
-  // A healthy firehose never goes quiet — identity/account events flow
-  // network-wide every few seconds. Report 500 when stalled so Fly's
+  // A healthy firehose never goes quiet — the relay sends hundreds of
+  // events a second network-wide. Report 500 when stalled so Fly's
   // 30s health check surfaces the wedge instead of masking it.
   const secondsSinceLastEvent = lastEventAt ? Math.round((Date.now() - lastEventAt) / 1000) : null;
   const stalled = lastEventAt > 0 && Date.now() - lastEventAt > STALE_MS;
@@ -445,6 +504,10 @@ app.get('/health', (_req, res) => {
     eventsProcessed,
     recipesFound,
     secondsSinceLastEvent,
+    // Resume position and how many events are waiting, so a resume can be
+    // checked from outside without reading the logs.
+    cursor: lastSeq ?? null,
+    pendingEvents: runner?.pending ?? 0,
   });
 });
 

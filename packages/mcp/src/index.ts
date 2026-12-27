@@ -75,9 +75,11 @@ if (process.argv.includes('--http')) {
     } else if (sessionId) {
       // A session this process doesn't know, usually from before a restart.
       // The MCP spec asks for 404 here: it tells the client to initialize
-      // again. With a 400, clients keep sending the dead session ID.
+      // again. With a 400, Hermes keeps sending the dead session ID.
+      // IronClaw 0.23 ignores the status and looks for "no valid session id"
+      // in the text, so keep those words.
       res.writeHead(404, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32001, message: 'Session not found' }, id: null }));
+      res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32001, message: 'Session not found: no valid session ID' }, id: null }));
     } else {
       res.writeHead(400, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: 'Bad Request: no valid session' }));

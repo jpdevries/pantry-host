@@ -293,9 +293,10 @@ export function createRecipeFeedSource({
   }
 
   function build(records, handles = []) {
-    const newestFirst = [...records].sort(
-      (a, b) => (Date.parse(b.createdAt ?? '') || 0) - (Date.parse(a.createdAt ?? '') || 0),
-    );
+    // By when each was last shared, the feed's own order (an older indexer
+    // sends only `createdAt`).
+    const sharedOn = (r) => Date.parse(r.sharedAt ?? r.createdAt ?? '') || 0;
+    const newestFirst = [...records].sort((a, b) => sharedOn(b) - sharedOn(a));
     const byHandle = new Map();
     for (const handle of handles) {
       const key = fileStem(handle, '');

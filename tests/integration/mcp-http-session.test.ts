@@ -12,7 +12,7 @@ import { harness } from './helpers/harness.ts';
 // A 400 left Hermes failing every tool call until it was reconnected by hand.
 const REPO = join(import.meta.dirname, '..', '..');
 const TSX_LOADER = join(REPO, 'node_modules', 'tsx', 'dist', 'loader.mjs');
-// Same constraint as mcp-books.test.ts: MCP_NODE points at a Node 20 binary.
+// Optional, see mcp-books.test.ts.
 const MCP_NODE = process.env.MCP_NODE || process.execPath;
 const API_KEY = 'test-key';
 
@@ -42,7 +42,7 @@ describe('MCP over HTTP: sessions', () => {
       if (await fetch(`http://127.0.0.1:${port}/mcp`, { method: 'OPTIONS' }).then((r) => r.ok, () => false)) return;
       await new Promise((r) => setTimeout(r, 100));
     }
-    throw new Error(`The MCP server didn't start under ${MCP_NODE}. Set MCP_NODE to a Node 20 binary.`);
+    throw new Error(`The MCP server didn't start under ${MCP_NODE}.`);
   }
 
   async function stop(): Promise<void> {

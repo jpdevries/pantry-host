@@ -316,7 +316,7 @@ schema change, so it ships first and alone.
    returns the per-line pantry changes; `search_pantry`, `add_ingredient(s)`
    and `update_ingredient` carry `expiresAt`; `pantry://review` resource.
    Tool count 34 → 39. `tests/integration/mcp-pantry-review.test.ts` drives
-   the server over stdio (Node 20 via `MCP_NODE`, like the book tests).
+   the server over stdio.
 
 ## Open questions
 

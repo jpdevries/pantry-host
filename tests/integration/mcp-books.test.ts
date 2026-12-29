@@ -16,9 +16,8 @@ import { resetDb } from './helpers/reset.ts';
 // home network; Send to Kindle email only when asked.
 const REPO = join(import.meta.dirname, '..', '..');
 const TSX_CLI = join(REPO, 'node_modules', 'tsx', 'dist', 'cli.mjs');
-// The MCP server's shared imports only load under Node 20 for now (on newer
-// Node, named imports from packages/shared fail at startup), so MCP_NODE can
-// point at a Node 20 binary. The Mini runs MCP on Node 20.
+// MCP_NODE runs the MCP server under another Node than the tests, e.g. a
+// host's Node 20. Default: the same one.
 const MCP_NODE = process.env.MCP_NODE || process.execPath;
 
 const pandoc = spawnSync('pandoc', ['--version'], { encoding: 'utf8' });
@@ -75,7 +74,7 @@ async function connect(env: Record<string, string>): Promise<Client> {
   try {
     await client.connect(transport);
   } catch (e) {
-    throw new Error(`The MCP server didn't start under ${MCP_NODE} (${(e as Error).message}). Set MCP_NODE to a Node 20 binary.`);
+    throw new Error(`The MCP server didn't start under ${MCP_NODE} (${(e as Error).message}).`);
   }
   return client;
 }

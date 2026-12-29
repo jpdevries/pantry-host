@@ -5,10 +5,7 @@
 // stdin:  { "book": BookInput, "escape": string[], "quantities": number[] }
 // stdout: { "book": Book, "escaped": string[], "quantities": string[] }
 import { readFileSync } from 'node:fs';
-// packages/shared compiles as CommonJS, so take the exports off the default import.
-import exportBook from '../../../packages/shared/src/export-book.ts';
-
-const { buildBook, escapeMarkdown, formatQuantity } = exportBook;
+import { buildBook, escapeMarkdown, formatQuantity } from '../../../packages/shared/src/export-book.ts';
 
 const input = JSON.parse(readFileSync(0, 'utf8'));
 console.log(JSON.stringify({

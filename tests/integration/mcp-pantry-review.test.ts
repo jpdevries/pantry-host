@@ -13,8 +13,7 @@ import { resetDb } from './helpers/reset.ts';
 // run; these tests cover the MCP surface, not the engine (see its unit tests).
 const REPO = join(import.meta.dirname, '..', '..');
 const TSX_CLI = join(REPO, 'node_modules', 'tsx', 'dist', 'cli.mjs');
-// Same constraint as mcp-books.test.ts: the MCP server's shared imports load
-// under Node 20; MCP_NODE points at one.
+// Optional, see mcp-books.test.ts.
 const MCP_NODE = process.env.MCP_NODE || process.execPath;
 
 async function connect(): Promise<Client> {
@@ -29,7 +28,7 @@ async function connect(): Promise<Client> {
   try {
     await client.connect(transport);
   } catch (e) {
-    throw new Error(`The MCP server didn't start under ${MCP_NODE} (${(e as Error).message}). Set MCP_NODE to a Node 20 binary.`);
+    throw new Error(`The MCP server didn't start under ${MCP_NODE} (${(e as Error).message}).`);
   }
   return client;
 }

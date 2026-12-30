@@ -27,7 +27,9 @@ export default function WizardShell({
   primary,
 }: Props) {
   return (
-    <div className="min-h-screen flex flex-col">
+    // svh, not min-h-screen: Safari on iPad and iPhone counts the space behind its
+    // toolbars in 100vh, which put the buttons below the fold.
+    <div className="min-h-svh flex flex-col">
       {/* Header: progress dots + brand */}
       <header className="shrink-0 px-6 py-5 border-b border-[var(--color-border-card)] flex items-center justify-between gap-4">
         <div className="flex items-center gap-2" aria-label={`Step ${stepIndex} of ${totalSteps}`}>

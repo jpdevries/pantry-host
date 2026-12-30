@@ -38,7 +38,7 @@ const MOCK_LIST_LDJSON_HTML = `<!doctype html>
     "@type": "Recipe",
     "name": "Mock Cheese Ball",
     "image": ["https://example.com/cheese-ball.jpg"],
-    "recipeIngredient": ["8 oz. cream cheese", "1/4 tsp. cayenne pepper", "2 fl. oz. sherry", "3/4 c. dried cranberries"],
+    "recipeIngredient": ["8 oz. cream cheese", "1/4 tsp. cayenne pepper", "2 fl. oz. sherry", "3/4 c. dried cranberries", "500g cheddar"],
     "keywords": ["contentId: 751940fe-023d", "sponsored: false", "OCCASION: Christmas", "American, Christmas, snack", "Christmas"],
     "recipeCategory": "Appetizer, Party food",
     "recipeInstructions": [

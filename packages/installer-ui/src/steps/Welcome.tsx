@@ -15,7 +15,7 @@ export default function Welcome() {
       </p>
       <ul className="space-y-3 text-[var(--color-text-primary)]">
         <li className="flex items-start gap-3">
-          <span className="mt-1 inline-block h-2 w-2 rounded-full bg-[var(--color-accent)]" aria-hidden="true" />
+          <span className="mt-2 inline-block h-2 w-2 shrink-0 rounded-full bg-[var(--color-accent)]" aria-hidden="true" />
           <span>
             <span className="font-semibold">WiFi.</span>{' '}
             <span className="text-[var(--color-text-secondary)]">
@@ -24,7 +24,7 @@ export default function Welcome() {
           </span>
         </li>
         <li className="flex items-start gap-3">
-          <span className="mt-1 inline-block h-2 w-2 rounded-full bg-[var(--color-accent)]" aria-hidden="true" />
+          <span className="mt-2 inline-block h-2 w-2 shrink-0 rounded-full bg-[var(--color-accent)]" aria-hidden="true" />
           <span>
             <span className="font-semibold">Remote access.</span>{' '}
             <span className="text-[var(--color-text-secondary)]">
@@ -34,7 +34,7 @@ export default function Welcome() {
           </span>
         </li>
         <li className="flex items-start gap-3">
-          <span className="mt-1 inline-block h-2 w-2 rounded-full bg-[var(--color-accent)]" aria-hidden="true" />
+          <span className="mt-2 inline-block h-2 w-2 shrink-0 rounded-full bg-[var(--color-accent)]" aria-hidden="true" />
           <span>
             <span className="font-semibold">Bluesky sharing.</span>{' '}
             <span className="text-[var(--color-text-secondary)]">

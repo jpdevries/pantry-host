@@ -58,6 +58,7 @@ describe('POST /fetch-recipe', () => {
       { ingredientName: 'sherry', quantity: 2, unit: 'fl oz' },
       { ingredientName: 'dried cranberries', quantity: 0.75, unit: 'cup' },
       { ingredientName: 'cheddar', quantity: 500, unit: 'g' },
+      { ingredientName: 'plain flour', quantity: 225, unit: 'g' },
     ]);
     assert.deepEqual(data.tags, ['American', 'Christmas', 'snack', 'Appetizer', 'Party food']);
   });

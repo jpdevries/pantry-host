@@ -49,8 +49,8 @@ pub struct ParsedIngredient {
 
 pub fn parse_ingredient_line(line: &str) -> ParsedIngredient {
     let trimmed = line.trim();
-    let separated = separate_joined_unit(trimmed);
-    let (quantity, after_qty) = parse_quantity(&separated);
+    let tidied = tidy_amount(trimmed);
+    let (quantity, after_qty) = parse_quantity(&tidied);
     let (unit, after_unit) = if quantity.is_some() {
         match_unit(after_qty)
     } else {
@@ -68,22 +68,30 @@ pub fn parse_ingredient_line(line: &str) -> ParsedIngredient {
     }
 }
 
-/// "500g beef" → "500 g beef", so the rest of the parser can read it. A second
-/// amount after the first ("1lb 2oz beef") leaves the line as it is: taking
-/// only the first would record too little.
-fn separate_joined_unit(s: &str) -> Cow<'_, str> {
-    static JOINED: LazyLock<Regex> = LazyLock::new(|| {
+/// Put the amount in the form the rest of the parser reads: "500g beef" →
+/// "500 g beef", and "225g/8oz flour" → "225 g flour" (the first of the two is
+/// kept). "1lb 2oz beef" is one amount in two parts, so it stays as it is:
+/// taking only the first would record too little.
+fn tidy_amount(line: &str) -> Cow<'_, str> {
+    // An amount written against its unit, and the same amount in two units.
+    static PATTERNS: LazyLock<(Regex, Regex)> = LazyLock::new(|| {
         let mut keys: Vec<&str> = UNIT_MAP.iter().map(|&(key, _)| key).collect();
         keys.sort_by_key(|key| std::cmp::Reverse(key.len()));
-        let units = keys.join("|").replace(' ', r"\.?\s+");
-        Regex::new(&format!(
-            r"(?i)^((?:\d+\s+)?\d+/\d+|\d*\.?\d+|\d*\s*[½¼¾⅓⅔⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞])((?:{units})\.?)\s+(\S.*)$"
-        ))
-        .unwrap()
+        let unit = format!(r"(?:{})\.?", keys.join("|").replace(' ', r"\.?\s+"));
+        let amount = r"(?:(?:\d+\s+)?\d+/\d+|\d*\.?\d+|\d*\s*[½¼¾⅓⅔⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞])";
+        (
+            Regex::new(&format!(r"(?i)^({amount})({unit})\s+(\S.*)$")).unwrap(),
+            Regex::new(&format!(
+                r"(?i)^({amount}\s*{unit})(?:\s*/\s*{amount}\s*{unit}(?:\s+{amount}\s*{unit})?)+(\s+\S.*)$"
+            ))
+            .unwrap(),
+        )
     });
-    match JOINED.captures(s) {
-        Some(m) if !JOINED.is_match(&m[3]) => Cow::Owned(format!("{} {} {}", &m[1], &m[2], &m[3])),
-        _ => Cow::Borrowed(s),
+    let (joined, two_units) = &*PATTERNS;
+    let s = two_units.replace(line, "${1}${2}");
+    match joined.captures(&s) {
+        Some(m) if !joined.is_match(&m[3]) => Cow::Owned(format!("{} {} {}", &m[1], &m[2], &m[3])),
+        _ => s,
     }
 }
 
@@ -349,10 +357,30 @@ mod tests {
     }
 
     #[test]
+    fn same_amount_in_two_units_keeps_the_first() {
+        for (line, qty, unit, name) in [
+            ("225g/8oz plain flour", 225.0, "g", "plain flour"),
+            ("350g/12½oz caster sugar", 350.0, "g", "caster sugar"),
+            ("250ml/9fl oz milk", 250.0, "ml", "milk"),
+            ("125ml/4½fl oz vegetable oil", 125.0, "ml", "vegetable oil"),
+            ("500g/1lb 2oz beef mince", 500.0, "g", "beef mince"),
+            ("1 litre/1¾ pints stock", 1.0, "L", "stock"),
+            ("8 oz / 225 g cream cheese", 8.0, "oz", "cream cheese"),
+            ("175g/6oz/¾ cup butter", 175.0, "g", "butter"),
+            ("1/2 cup/125ml cream", 0.5, "cup", "cream"),
+        ] {
+            let p = parse_ingredient_line(line);
+            assert_eq!(p.quantity, Some(qty), "{line}");
+            assert_eq!(p.unit.as_deref(), Some(unit), "{line}");
+            assert_eq!(p.ingredient_name, name, "{line}");
+        }
+    }
+
+    #[test]
     fn joined_amounts_it_cannot_read_stay_whole() {
         for line in [
             "1lb 2oz beef mince",
-            "500g/1lb 2oz beef mince",
+            "20cm/8in pastry case",
             "4cm piece ginger",
             "400g",
             "2-3tbsp olive oil",

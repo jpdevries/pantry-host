@@ -51,26 +51,34 @@ const UNICODE_FRACTIONS: Record<string, number> = {
 };
 const UNICODE_FRAC_RE = new RegExp(`^(\\d+)?\\s*([${Object.keys(UNICODE_FRACTIONS).join('')}])\\s+`);
 
+const AMOUNT = `(?:(?:\\d+\\s+)?\\d+/\\d+|\\d*\\.?\\d+|\\d*\\s*[${Object.keys(UNICODE_FRACTIONS).join('')}])`;
+const UNIT = `(?:${UNIT_KEYS.map((key) => key.replace(' ', '\\.?\\s+')).join('|')})\\.?`;
+
 // An amount written against its unit: "500g", "1/2tsp.", "1½oz".
-const JOINED_RE = new RegExp(
-  `^((?:\\d+\\s+)?\\d+/\\d+|\\d*\\.?\\d+|\\d*\\s*[${Object.keys(UNICODE_FRACTIONS).join('')}])`
-  + `((?:${UNIT_KEYS.map((key) => key.replace(' ', '\\.?\\s+')).join('|')})\\.?)\\s+(\\S.*)$`,
+const JOINED_RE = new RegExp(`^(${AMOUNT})(${UNIT})\\s+(\\S.*)$`, 'i');
+
+// The same amount in two units, as BBC Food writes them: "225g/8oz",
+// "500g/1lb 2oz", "2 tbsp / 30ml".
+const TWO_UNITS_RE = new RegExp(
+  `^(${AMOUNT}\\s*${UNIT})(?:\\s*/\\s*${AMOUNT}\\s*${UNIT}(?:\\s+${AMOUNT}\\s*${UNIT})?)+(\\s+\\S.*)$`,
   'i',
 );
 
 /**
- * "500g beef" → "500 g beef", so the rest of the parser can read it. A second
- * amount after the first ("1lb 2oz beef") leaves the line as it is: taking
- * only the first would record too little.
+ * Put the amount in the form the parser below reads: "500g beef" → "500 g beef",
+ * and "225g/8oz flour" → "225 g flour" (the first of the two is kept).
+ * "1lb 2oz beef" is one amount in two parts, so it stays as it is: taking only
+ * the first would record too little.
  */
-function separateJoinedUnit(s: string): string {
+function tidyAmount(line: string): string {
+  const s = line.replace(TWO_UNITS_RE, '$1$2');
   const match = s.match(JOINED_RE);
   if (!match || JOINED_RE.test(match[3])) return s;
   return `${match[1]} ${match[2]} ${match[3]}`;
 }
 
 export function parseIngredientLine(line: string): IngredientLine {
-  let s = separateJoinedUnit(line.trim());
+  let s = tidyAmount(line.trim());
   let quantity: number | null = null;
 
   // 1a. Unicode fraction characters, optionally preceded by a whole number (e.g. "1½", "½")

@@ -35,6 +35,30 @@ describe('POST /fetch-recipe', () => {
     assert.match(data.instructions, /Saute the onion/);
   });
 
+  it('reads LD-JSON wrapped in a list, units with periods, and the source URL', async () => {
+    const { url, mockUrl } = harness();
+    const pageUrl = `${mockUrl}/list-ldjson.html`;
+    const r = await fetch(`${url}/fetch-recipe`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ url: pageUrl }),
+    });
+    assert.ok(r.ok);
+
+    const data = (await r.json()) as Record<string, unknown>;
+    assert.equal(data.title, 'Mock Cheese Ball');
+    assert.equal(data.instructions, '1. Mix everything\n2. Chill for an hour');
+    assert.equal(data.servings, 8);
+    assert.equal(data.prepTime, 20);
+    assert.equal(data.photoUrl, 'https://example.com/cheese-ball.jpg');
+    assert.equal(data.sourceUrl, pageUrl);
+    assert.deepEqual(data.ingredients, [
+      { ingredientName: 'cream cheese', quantity: 8, unit: 'oz' },
+      { ingredientName: 'cayenne pepper', quantity: 0.25, unit: 'tsp' },
+      { ingredientName: 'sherry', quantity: 2, unit: 'fl oz' },
+    ]);
+  });
+
   // /heuristic.html has only "Ingredients" / "Instructions" headings, so this
   // runs the last-resort heuristic. Its regexes once used look-ahead, which
   // panicked on first use: the debug build leaves the request hanging (hence

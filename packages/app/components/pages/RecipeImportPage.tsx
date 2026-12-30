@@ -159,6 +159,7 @@ interface ParsedRecipe {
   cookTime?: number;
   tags?: string[];
   photoUrl?: string;
+  sourceUrl?: string;
   ingredients?: { ingredientName: string; quantity: number | null; unit: string | null }[];
 }
 
@@ -841,7 +842,7 @@ export default function RecipeImportPage() {
               if (!res.ok || (data as { error?: string }).error) throw new Error((data as { error?: string }).error ?? `HTTP ${res.status}`);
             }
             if (!data.title) throw new Error('No recipe data found on this page');
-            updated[idx] = { ...updated[idx], status: 'done', recipe: data };
+            updated[idx] = { ...updated[idx], status: 'done', recipe: { ...data, sourceUrl: data.sourceUrl ?? item.url } };
           } catch (err) {
             updated[idx] = { ...updated[idx], status: 'failed', error: (err as Error).message };
           }
@@ -873,6 +874,7 @@ export default function RecipeImportPage() {
           cookTime: r.cookTime ?? null,
           tags: r.tags ?? [],
           photoUrl: r.photoUrl ?? null,
+          sourceUrl: r.sourceUrl ?? null,
           ingredients: (r.ingredients ?? []).map((i) => ({
             ingredientName: i.ingredientName,
             quantity: i.quantity ?? null,

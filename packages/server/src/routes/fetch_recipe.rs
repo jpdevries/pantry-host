@@ -60,6 +60,7 @@ pub async fn handle(
     };
 
     let mut result = result;
+    result.source_url = Some(url);
     result.required_cookware = crate::scrape::detect_cookware(&state.pool, &result).await;
 
     (StatusCode::OK, Json(result)).into_response()

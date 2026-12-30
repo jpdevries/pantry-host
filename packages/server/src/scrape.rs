@@ -1,8 +1,8 @@
 //! Port of the three-tier recipe URL scraper from `graphql-server.ts`.
 //!
 //! Order of attempts:
-//! 1. JSON-LD (`<script type="application/ld+json">…</script>`, `@type=Recipe`
-//!    or `@graph` containing one). Most modern recipe sites have this.
+//! 1. JSON-LD (`<script type="application/ld+json">…</script>`, `@type=Recipe`,
+//!    or a list or `@graph` containing one). Most modern recipe sites have this.
 //! 2. Schema.org microdata (`itemtype=…schema.org/Recipe` + `itemprop=…`).
 //! 3. Heuristic HTML parsing (`class="*ingredient*"` containers, headings).
 //!
@@ -37,6 +37,10 @@ pub struct ParsedRecipe {
     pub tags: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub photo_url: Option<String>,
+    /// The page the recipe came from. The scraper only sees HTML, so the
+    /// route fills this in; clients save it as the recipe's source link.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_url: Option<String>,
     pub ingredients: Vec<ParsedRecipeIngredient>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub required_cookware: Vec<String>,
@@ -89,7 +93,7 @@ pub fn extract_title_only(html: &str) -> Option<String> {
 }
 
 /// Walk every `<script type="application/ld+json">` block, JSON-parse each,
-/// look for `@type=Recipe` or `@graph[].@type=Recipe`. Return the first hit
+/// look for a Recipe in it (see `find_recipe_node`). Return the first hit
 /// that yields a non-empty title.
 fn extract_from_all_ld_json(html: &str) -> Option<ParsedRecipe> {
     static LDJSON_BLOCK: LazyLock<Regex> = LazyLock::new(|| {
@@ -101,22 +105,25 @@ fn extract_from_all_ld_json(html: &str) -> Option<ParsedRecipe> {
         let Ok(data) = serde_json::from_str::<Value>(payload.as_str()) else {
             continue;
         };
-        if is_recipe_or_graph(&data) {
-            if let Some(r) = extract_from_ld_json(&data) {
-                if !r.title.is_empty() {
-                    return Some(r);
-                }
-            }
+        if let Some(r) = find_recipe_node(&data).and_then(extract_from_ld_json) {
+            return Some(r);
         }
     }
     None
 }
 
-fn is_recipe_or_graph(data: &Value) -> bool {
-    if data.get("@graph").is_some() {
-        return true;
+/// Find the Recipe in a JSON-LD block. Sites wrap it three ways: the block is
+/// the Recipe itself, the Recipe sits in an `@graph` list (Yoast), or the
+/// whole block is a list (Hearst sites such as thepioneerwoman.com). TS copy:
+/// `packages/shared/src/recipe-jsonld.ts`.
+fn find_recipe_node(data: &Value) -> Option<&Value> {
+    if let Some(nodes) = data.as_array() {
+        return nodes.iter().find_map(find_recipe_node);
     }
-    matches_recipe_type(data)
+    if matches_recipe_type(data) {
+        return Some(data);
+    }
+    data.get("@graph").and_then(find_recipe_node)
 }
 
 fn matches_recipe_type(node: &Value) -> bool {
@@ -128,13 +135,6 @@ fn matches_recipe_type(node: &Value) -> bool {
 }
 
 fn extract_from_ld_json(data: &Value) -> Option<ParsedRecipe> {
-    if let Some(graph) = data.get("@graph").and_then(|v| v.as_array()) {
-        for node in graph {
-            if matches_recipe_type(node) {
-                return extract_from_ld_json(node);
-            }
-        }
-    }
     let title = data.get("name").and_then(|v| v.as_str())?.trim().to_string();
     if title.is_empty() {
         return None;
@@ -174,6 +174,7 @@ fn extract_from_ld_json(data: &Value) -> Option<ParsedRecipe> {
         cook_time,
         tags,
         photo_url,
+        source_url: None,
         ingredients,
         required_cookware: Vec::new(),
     })
@@ -472,6 +473,7 @@ fn extract_from_microdata(html: &str) -> Option<ParsedRecipe> {
         cook_time,
         tags: Vec::new(),
         photo_url: None,
+        source_url: None,
         ingredients: ings.iter().map(|s| parse_ingredient(s)).collect(),
         required_cookware: Vec::new(),
     })
@@ -643,6 +645,7 @@ fn extract_from_html_heuristic(html: &str) -> Option<ParsedRecipe> {
         cook_time: None,
         tags: Vec::new(),
         photo_url: None,
+        source_url: None,
         ingredients: ingredients.iter().map(|s| parse_ingredient(s)).collect(),
         required_cookware: Vec::new(),
     })
@@ -799,6 +802,35 @@ mod tests {
         assert_eq!(r.title, "Graph Recipe");
         assert_eq!(r.ingredients[0].ingredient_name, "eggs");
         assert_eq!(r.ingredients[0].quantity, Some(2.0));
+    }
+
+    #[test]
+    fn jsonld_top_level_array_with_recipe() {
+        // Shape used by Hearst sites: the whole block is a list. Skipping it
+        // sent these pages to the heuristic tier, which lost the
+        // instructions, servings, times and photo.
+        let html = r##"
+            <title>Easy Cheese Ball Recipe - How to Make Cheese Ball</title>
+            <script id="json-ld" type="application/ld+json">
+            [ { "@type": "BreadcrumbList", "name": "Crumbs" },
+              { "@type": ["Recipe"], "name": "Cheese Ball",
+                "recipeYield": "8 - 10 serving(s)", "prepTime": "PT20M",
+                "image": ["https://example.com/ball.jpg"],
+                "recipeIngredient": ["8 oz. cream cheese"],
+                "recipeInstructions": [
+                  { "@type": "HowToStep", "text": "Mix." },
+                  { "@type": "HowToStep", "text": "Chill." } ] } ]
+            </script>
+            <div class="ingredients"><ul><li>8 oz. cream cheese</li></ul></div>
+        "##;
+        let r = extract(html).expect("extract");
+        assert_eq!(r.title, "Cheese Ball");
+        assert_eq!(r.servings, Some(8));
+        assert_eq!(r.prep_time, Some(20));
+        assert_eq!(r.photo_url.as_deref(), Some("https://example.com/ball.jpg"));
+        assert_eq!(r.instructions, "1. Mix.\n2. Chill.");
+        assert_eq!(r.ingredients[0].ingredient_name, "cream cheese");
+        assert_eq!(r.ingredients[0].unit.as_deref(), Some("oz"));
     }
 
     #[test]

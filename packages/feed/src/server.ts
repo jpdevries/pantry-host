@@ -989,12 +989,25 @@ function parsePhotoUrl(val: unknown): string | undefined {
   return undefined;
 }
 
+// Copy of packages/shared/src/recipe-jsonld.ts: this service is deployed
+// without the shared package. Keep the two in step.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function findRecipeNode(data: any): any | null {
+  if (!data || typeof data !== 'object') return null;
+  if (Array.isArray(data)) {
+    for (const node of data) {
+      const recipe = findRecipeNode(node);
+      if (recipe) return recipe;
+    }
+    return null;
+  }
+  const type = data['@type'];
+  if (type === 'Recipe' || (Array.isArray(type) && type.includes('Recipe'))) return data;
+  return data['@graph'] ? findRecipeNode(data['@graph']) : null;
+}
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function extractFromLdJson(data: any) {
-  if (data['@graph']) {
-    const recipe = data['@graph'].find((n: { '@type': string }) => n['@type'] === 'Recipe');
-    if (recipe) return extractFromLdJson(recipe);
-  }
   return {
     title: typeof data.name === 'string' ? decodeEntities(data.name) : data.name,
     description: typeof data.description === 'string' ? decodeEntities(data.description) : undefined,
@@ -1037,11 +1050,10 @@ app.post('/api/fetch-recipe', express.json(), async (req, res) => {
   const ldMatches = html.matchAll(/<script[^>]+type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/gi);
   for (const match of ldMatches) {
     try {
-      const data = JSON.parse(match[1]);
-      const type = data['@type'];
-      if (type === 'Recipe' || (Array.isArray(type) && type.includes('Recipe')) || data['@graph']) {
-        const parsed = extractFromLdJson(data);
-        if (parsed.title) { res.json(parsed); return; }
+      const recipe = findRecipeNode(JSON.parse(match[1]));
+      if (recipe) {
+        const parsed = extractFromLdJson(recipe);
+        if (parsed.title) { res.json({ ...parsed, sourceUrl: url }); return; }
       }
     } catch { /* continue */ }
   }
@@ -1055,7 +1067,7 @@ app.post('/api/fetch-recipe', express.json(), async (req, res) => {
     return;
   }
 
-  res.json({ title, ingredients: [] });
+  res.json({ title, ingredients: [], sourceUrl: url });
 });
 
 // ── Image proxy ───────────────────────────────────────────────

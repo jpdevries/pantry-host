@@ -9,6 +9,7 @@ import { randomUUID } from 'crypto';
 import { processUploadedImage } from './lib/image-server.js';
 import { FEATURES } from './lib/features.js';
 import { generateRecipeICS, type ExportableRecipe } from '@pantry-host/shared/export-recipe';
+import { findRecipeNode } from '@pantry-host/shared/recipe-jsonld';
 
 const PORT = parseInt(process.env.GRAPHQL_PORT ?? '4001', 10);
 
@@ -138,9 +139,10 @@ function parseIngredientLine(line: string): { ingredientName: string; quantity: 
   // 2. Unit: only attempt if we found a quantity
   if (quantity !== null) {
     for (const key of UNIT_KEYS) {
-      const re = new RegExp(`^${key.replace(' ', '\\s+')}(?=\\s|$)`, 'i');
-      if (re.test(s)) {
-        s = s.slice(key.length).trimStart();
+      // Abbreviations may carry a period: "8 oz. cream cheese", "2 fl. oz. rum".
+      const unitMatch = s.match(new RegExp(`^${key.replace(' ', '\\.?\\s+')}\\.?(?=\\s|$)`, 'i'));
+      if (unitMatch) {
+        s = s.slice(unitMatch[0].length).trimStart();
         return { ingredientName: s, quantity, unit: UNIT_MAP[key] };
       }
     }
@@ -152,10 +154,6 @@ function parseIngredientLine(line: string): { ingredientName: string; quantity: 
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function extractFromLdJson(data: any) {
-  if (data['@graph']) {
-    const recipe = data['@graph'].find((n: { '@type': string }) => n['@type'] === 'Recipe');
-    if (recipe) return extractFromLdJson(recipe);
-  }
   return {
     title: data.name,
     description: typeof data.description === 'string' ? data.description : undefined,
@@ -368,8 +366,9 @@ async function handleFetchRecipe(body: string, res: http.ServerResponse) {
     return;
   }
 
-  // Helper: detect cookware, attach to result, and send response
+  // Helper: note where the recipe came from, detect cookware, and respond
   async function sendResult(result: Record<string, unknown>) {
+    result.sourceUrl = url;
     const requiredCookware = await detectCookware(result);
     if (requiredCookware.length > 0) result.requiredCookware = requiredCookware;
     res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -379,10 +378,9 @@ async function handleFetchRecipe(body: string, res: http.ServerResponse) {
   const ldMatches = html.matchAll(/<script[^>]+type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/gi);
   for (const match of ldMatches) {
     try {
-      const data = JSON.parse(match[1]);
-      const type = data['@type'];
-      if (type === 'Recipe' || (Array.isArray(type) && type.includes('Recipe')) || data['@graph']) {
-        const parsed = extractFromLdJson(data);
+      const recipe = findRecipeNode(JSON.parse(match[1]));
+      if (recipe) {
+        const parsed = extractFromLdJson(recipe);
         if (parsed.title) { await sendResult(parsed); return; }
       }
     } catch { /* continue */ }

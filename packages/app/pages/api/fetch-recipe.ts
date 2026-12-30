@@ -1,4 +1,5 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
+import { findRecipeNode } from '@pantry-host/shared/recipe-jsonld';
 
 interface ParsedRecipe {
   title?: string;
@@ -78,12 +79,6 @@ function parsePhotoUrl(val: unknown): string | undefined {
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function extractFromLdJson(data: any): ParsedRecipe {
-  // Handle @graph arrays (e.g. Yoast SEO schema)
-  if (data['@graph']) {
-    const recipe = data['@graph'].find((n: { '@type': string }) => n['@type'] === 'Recipe');
-    if (recipe) return extractFromLdJson(recipe);
-  }
-
   return {
     title: typeof data.name === 'string' ? decodeEntities(data.name) : data.name,
     description: typeof data.description === 'string' ? decodeEntities(data.description) : undefined,
@@ -143,10 +138,9 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   const ldMatches = html.matchAll(/<script[^>]+type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/gi);
   for (const match of ldMatches) {
     try {
-      const data = JSON.parse(match[1]);
-      const type = data['@type'];
-      if (type === 'Recipe' || (Array.isArray(type) && type.includes('Recipe')) || data['@graph']) {
-        const parsed = extractFromLdJson(data);
+      const recipe = findRecipeNode(JSON.parse(match[1]));
+      if (recipe) {
+        const parsed = extractFromLdJson(recipe);
         if (parsed.title) return res.json({ ...parsed, sourceUrl: url });
       }
     } catch {

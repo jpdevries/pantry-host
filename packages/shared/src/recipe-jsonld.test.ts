@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { findRecipeNode } from './recipe-jsonld';
+import { findRecipeNode, recipeTags } from './recipe-jsonld';
 
 const recipe = { '@type': 'Recipe', name: 'Cheese Ball' };
 
@@ -29,5 +29,25 @@ describe('findRecipeNode', () => {
     for (const data of [null, 'Recipe', 3, [], {}, { '@type': 'WebSite', name: 'Blog' }, { '@graph': [{ '@type': 'WebPage' }] }]) {
       assert.equal(findRecipeNode(data), null);
     }
+  });
+});
+
+describe('recipeTags', () => {
+  it('splits a comma-separated string and adds the categories', () => {
+    assert.deepEqual(recipeTags({ keywords: 'dessert, baked,', recipeCategory: 'Pie' }), ['dessert', 'baked', 'Pie']);
+    assert.deepEqual(recipeTags({ recipeCategory: ['Pie', 'Snack'] }), ['Pie', 'Snack']);
+    assert.deepEqual(recipeTags({}), []);
+  });
+
+  it('drops page labels, splits list entries and removes repeats', () => {
+    const keywords = [
+      'contentId: 751940fe-023d', 'sponsored: false', 'TOTALTIME: 01:50:00', 'OCCASION: Christmas',
+      'American, Christmas, appetizers', 'christmas', 'appetizers', 3, null,
+    ];
+    assert.deepEqual(recipeTags({ keywords, recipeCategory: 'Appetizers' }), ['American', 'Christmas', 'appetizers']);
+  });
+
+  it('decodes each value when asked', () => {
+    assert.deepEqual(recipeTags({ keywords: ['Mac &amp; Cheese'] }, (s) => s.replace('&amp;', '&')), ['Mac & Cheese']);
   });
 });

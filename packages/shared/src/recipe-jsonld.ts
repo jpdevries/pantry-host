@@ -6,7 +6,7 @@
  *
  * `packages/server/src/scrape.rs` and `packages/feed/src/server.ts` carry
  * their own copies (Rust, and a service that is deployed without this
- * package). Keep the three in step.
+ * package), and of `recipeTags` below. Keep the three in step.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function findRecipeNode(data: any): any | null {
@@ -21,4 +21,29 @@ export function findRecipeNode(data: any): any | null {
   const type = data['@type'];
   if (type === 'Recipe' || (Array.isArray(type) && type.includes('Recipe'))) return data;
   return data['@graph'] ? findRecipeNode(data['@graph']) : null;
+}
+
+/**
+ * Tags from a schema.org Recipe: its keywords and categories, without repeats.
+ * Keywords come as one comma-separated string or as a list, and a list entry
+ * can itself hold several. Hearst sites also list their own page labels there
+ * ("contentId: 7519…", "sponsored: false"), so "label: value" entries are
+ * dropped; the useful ones ("OCCASION: Christmas") also appear without a label.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function recipeTags(data: any, decode: (text: string) => string = (text) => text): string[] {
+  const strings = (val: unknown) =>
+    [val].flat().filter((v): v is string => typeof v === 'string').map(decode);
+  const seen = new Set<string>();
+  return [
+    ...strings(data.keywords).flatMap((k) => k.split(',')),
+    ...strings(data.recipeCategory),
+  ]
+    .map((tag) => tag.trim())
+    .filter((tag) => {
+      const key = tag.toLowerCase();
+      if (!tag || /^[^:]+:\s/.test(tag) || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
 }

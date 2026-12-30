@@ -15,7 +15,7 @@ use regex::Regex;
 const UNIT_MAP: &[(&str, &str)] = &[
     ("tablespoon", "tbsp"), ("tablespoons", "tbsp"), ("tbsp", "tbsp"), ("tbs", "tbsp"),
     ("teaspoon", "tsp"), ("teaspoons", "tsp"), ("tsp", "tsp"),
-    ("cup", "cup"), ("cups", "cup"),
+    ("cup", "cup"), ("cups", "cup"), ("c", "cup"),
     ("fl oz", "fl oz"), ("fluid ounce", "fl oz"), ("fluid ounces", "fl oz"),
     ("pint", "pt"), ("pints", "pt"), ("pt", "pt"),
     ("quart", "qt"), ("quarts", "qt"), ("qt", "qt"),
@@ -281,10 +281,25 @@ mod tests {
             ("1½ Tbsp. butter", 1.5, "tbsp", "butter"),
             ("2 lbs. potatoes", 2.0, "lb", "potatoes"),
             ("2 fl. oz. rum", 2.0, "fl oz", "rum"),
+            ("¾ c. dried cranberries", 0.75, "cup", "dried cranberries"),
+            ("2 c flour", 2.0, "cup", "flour"),
         ] {
             let p = parse_ingredient_line(line);
             assert_eq!(p.quantity, Some(qty), "{line}");
             assert_eq!(p.unit.as_deref(), Some(unit), "{line}");
+            assert_eq!(p.ingredient_name, name, "{line}");
+        }
+    }
+
+    #[test]
+    fn c_for_cup_leaves_other_words_alone() {
+        for (line, unit, name) in [
+            ("3 carrots, sliced", None, "carrots, sliced"),
+            ("2 cans black beans", Some("can"), "black beans"),
+            ("4 cloves garlic", Some("clove"), "garlic"),
+        ] {
+            let p = parse_ingredient_line(line);
+            assert_eq!(p.unit.as_deref(), unit, "{line}");
             assert_eq!(p.ingredient_name, name, "{line}");
         }
     }

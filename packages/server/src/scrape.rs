@@ -294,26 +294,15 @@ fn parse_photo_url(val: Option<&Value>) -> Option<String> {
 /// `packages/shared/src/recipe-jsonld.ts`, plus the title filter.
 fn build_tags(data: &Value, title: &str) -> Vec<String> {
     let mut raw: Vec<String> = Vec::new();
-    if let Some(k) = data.get("keywords") {
-        if let Some(s) = k.as_str() {
-            raw.extend(s.split(',').map(|s| s.to_string()));
-        } else if let Some(arr) = k.as_array() {
+    for value in ["keywords", "recipeCategory"].iter().filter_map(|k| data.get(k)) {
+        if let Some(s) = value.as_str() {
+            raw.extend(s.split(',').map(str::to_string));
+        } else if let Some(arr) = value.as_array() {
             raw.extend(
                 arr.iter()
                     .filter_map(|v| v.as_str())
                     .flat_map(|s| s.split(','))
-                    .map(|s| s.to_string()),
-            );
-        }
-    }
-    if let Some(c) = data.get("recipeCategory") {
-        if let Some(s) = c.as_str() {
-            raw.push(s.to_string());
-        } else if let Some(arr) = c.as_array() {
-            raw.extend(
-                arr.iter()
-                    .filter_map(|v| v.as_str())
-                    .map(|s| s.to_string()),
+                    .map(str::to_string),
             );
         }
     }

@@ -1,0 +1,114 @@
+/**
+ * Split a recipe's free-text ingredient line into name, quantity and unit:
+ * "1½ cups whole milk" → { ingredientName: "whole milk", quantity: 1.5, unit: "cup" }.
+ *
+ * `packages/server/src/ingredient_parse.rs` is the Rust port; keep the two in
+ * step. The Wikibooks importer has its own `parseIngredientLine` in
+ * `wikibooks.ts`, which takes any word after the number as the unit.
+ */
+export interface IngredientLine {
+  ingredientName: string;
+  quantity: number | null;
+  unit: string | null;
+}
+
+// Maps verbose unit spellings to the canonical values used in the app
+const UNIT_MAP: Record<string, string> = {
+  tablespoon: 'tbsp', tablespoons: 'tbsp', tbsp: 'tbsp', tbs: 'tbsp',
+  teaspoon: 'tsp', teaspoons: 'tsp', tsp: 'tsp',
+  cup: 'cup', cups: 'cup', c: 'cup',
+  'fl oz': 'fl oz', 'fluid ounce': 'fl oz', 'fluid ounces': 'fl oz',
+  pint: 'pt', pints: 'pt', pt: 'pt',
+  quart: 'qt', quarts: 'qt', qt: 'qt',
+  gallon: 'gal', gallons: 'gal', gal: 'gal',
+  milliliter: 'ml', milliliters: 'ml', ml: 'ml',
+  liter: 'l', liters: 'l',
+  ounce: 'oz', ounces: 'oz', oz: 'oz',
+  pound: 'lb', pounds: 'lb', lbs: 'lb', lb: 'lb',
+  gram: 'g', grams: 'g',
+  kilogram: 'kg', kilograms: 'kg', kg: 'kg',
+  slice: 'slice', slices: 'slice',
+  clove: 'clove', cloves: 'clove',
+  stalk: 'stalk', stalks: 'stalk', sprig: 'stalk', sprigs: 'stalk',
+  bunch: 'bunch', bunches: 'bunch',
+  can: 'can', cans: 'can',
+  jar: 'jar', jars: 'jar',
+  head: 'head', heads: 'head',
+  dozen: 'dozen',
+  pinch: 'pinch', pinches: 'pinch',
+  dash: 'dash', dashes: 'dash',
+};
+
+// Sorted longest-first so "tablespoon" matches before "tbs"
+const UNIT_KEYS = Object.keys(UNIT_MAP).sort((a, b) => b.length - a.length);
+
+const UNICODE_FRACTIONS: Record<string, number> = {
+  '½': 0.5, '¼': 0.25, '¾': 0.75,
+  '⅓': 1 / 3, '⅔': 2 / 3,
+  '⅕': 0.2, '⅖': 0.4, '⅗': 0.6, '⅘': 0.8,
+  '⅙': 1 / 6, '⅚': 5 / 6,
+  '⅛': 0.125, '⅜': 0.375, '⅝': 0.625, '⅞': 0.875,
+};
+const UNICODE_FRAC_RE = new RegExp(`^(\\d+)?\\s*([${Object.keys(UNICODE_FRACTIONS).join('')}])\\s+`);
+
+export function parseIngredientLine(line: string): IngredientLine {
+  let s = line.trim();
+  let quantity: number | null = null;
+
+  // 1a. Unicode fraction characters, optionally preceded by a whole number (e.g. "1½", "½")
+  const unicodeMatch = s.match(UNICODE_FRAC_RE);
+  if (unicodeMatch) {
+    const whole = unicodeMatch[1] ? parseInt(unicodeMatch[1], 10) : 0;
+    quantity = whole + UNICODE_FRACTIONS[unicodeMatch[2]];
+    s = s.slice(unicodeMatch[0].length);
+  } else {
+    // 1b. ASCII quantity: mixed number (1 1/2), fraction (1/2), or decimal/integer
+    const qtyRe = /^(\d+\s+\d+\/\d+|\d+\/\d+|\d*\.?\d+)\s+/;
+    const qtyMatch = s.match(qtyRe);
+    if (qtyMatch) {
+      const raw = qtyMatch[1].trim();
+      if (raw.includes('/')) {
+        if (/\s/.test(raw)) {
+          const [whole, frac] = raw.split(/\s+/);
+          const [n, d] = frac.split('/');
+          quantity = parseInt(whole, 10) + parseInt(n, 10) / parseInt(d, 10);
+        } else {
+          const [n, d] = raw.split('/');
+          quantity = parseInt(n, 10) / parseInt(d, 10);
+        }
+      } else {
+        quantity = parseFloat(raw);
+      }
+      s = s.slice(qtyMatch[0].length);
+    }
+  }
+
+  // 2. Unit: only attempt if we found a quantity
+  if (quantity !== null) {
+    for (const key of UNIT_KEYS) {
+      // Abbreviations may carry a period: "8 oz. cream cheese", "2 fl. oz. rum".
+      const unitMatch = s.match(new RegExp(`^${key.replace(' ', '\\.?\\s+')}\\.?(?=\\s|$)`, 'i'));
+      if (unitMatch) {
+        s = s.slice(unitMatch[0].length).trimStart();
+        return { ingredientName: s, quantity, unit: UNIT_MAP[key] };
+      }
+    }
+  }
+
+  // No unit matched — return stripped string if we found a quantity, otherwise the original line
+  return { ingredientName: quantity !== null ? s.trim() : line.trim(), quantity, unit: null };
+}
+
+/**
+ * Split the lines that arrived whole. The feed service's `/api/fetch-recipe`
+ * returns each line as the name with no amount; one that already has a
+ * quantity or unit is left alone.
+ */
+export function splitIngredientAmounts(
+  ingredients: { ingredientName: string; quantity?: number | null; unit?: string | null }[],
+): IngredientLine[] {
+  return ingredients.map((i) =>
+    i.quantity == null && i.unit == null && typeof i.ingredientName === 'string'
+      ? parseIngredientLine(i.ingredientName)
+      : { ...i, quantity: i.quantity ?? null, unit: i.unit ?? null });
+}

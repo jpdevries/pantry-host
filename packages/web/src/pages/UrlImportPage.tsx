@@ -10,6 +10,7 @@ import { useCallback } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import UrlRecipeDetail from '@pantry-host/shared/components/UrlRecipeDetail';
 import type { ParsedRecipe } from '@pantry-host/shared/bluesky';
+import { splitIngredientAmounts } from '@pantry-host/shared/ingredient-line';
 import { gql } from '@/lib/gql';
 
 const FEED_FETCH_URL = 'https://feed.pantryhost.app/api/fetch-recipe';
@@ -79,7 +80,8 @@ export default function UrlImportPage({ scheme }: { scheme: 'http' | 'https' }) 
       const body = await res.json().catch(() => ({}));
       throw new Error(body?.error ?? `HTTP ${res.status}`);
     }
-    return res.json();
+    const recipe = await res.json();
+    return { ...recipe, ingredients: splitIngredientAmounts(recipe.ingredients ?? []) };
   }, []);
 
   const handleImport = useCallback(async (recipe: ParsedRecipe) => {

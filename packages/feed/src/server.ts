@@ -1012,10 +1012,8 @@ function recipeTags(data: any, decode: (text: string) => string = (text) => text
   const strings = (val: unknown) =>
     [val].flat().filter((v): v is string => typeof v === 'string').map(decode);
   const seen = new Set<string>();
-  return [
-    ...strings(data.keywords).flatMap((k) => k.split(',')),
-    ...strings(data.recipeCategory),
-  ]
+  return [...strings(data.keywords), ...strings(data.recipeCategory)]
+    .flatMap((text) => text.split(','))
     .map((tag) => tag.trim())
     .filter((tag) => {
       const key = tag.toLowerCase();

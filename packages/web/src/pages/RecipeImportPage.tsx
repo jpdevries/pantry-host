@@ -26,6 +26,7 @@ import {
 } from '@pantry-host/shared/publicdomainrecipes';
 import { MagnifyingGlass, CookingPot, DownloadSimple } from '@phosphor-icons/react';
 import { searchWikibooks, parseIngredientLine, type WikibooksEntry } from '@pantry-host/shared/wikibooks';
+import { splitIngredientAmounts } from '@pantry-host/shared/ingredient-line';
 import {
   searchCocktailDB,
   filterCocktailsByCategory,
@@ -1886,7 +1887,7 @@ function URLTab({ navigate, initialText }: { navigate: (path: string) => void; i
               const json = await res.json();
               if (!res.ok || json.error) throw new Error(json.error ?? `HTTP ${res.status}`);
               if (!json.title) throw new Error('No recipe data found on this page');
-              data = { ...json, sourceUrl: item.url, ingredients: json.ingredients ?? [] };
+              data = { ...json, sourceUrl: item.url, ingredients: splitIngredientAmounts(json.ingredients ?? []) };
             }
             updated[idx] = { ...updated[idx], status: 'done', recipe: data };
           } catch (err) {

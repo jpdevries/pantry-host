@@ -40,6 +40,7 @@ const MOCK_LIST_LDJSON_HTML = `<!doctype html>
     "image": ["https://example.com/cheese-ball.jpg"],
     "recipeIngredient": ["8 oz. cream cheese", "1/4 tsp. cayenne pepper", "2 fl. oz. sherry", "3/4 c. dried cranberries"],
     "keywords": ["contentId: 751940fe-023d", "sponsored: false", "OCCASION: Christmas", "American, Christmas, snack", "Christmas"],
+    "recipeCategory": "Appetizer, Party food",
     "recipeInstructions": [
       { "@type": "HowToStep", "text": "Mix everything" },
       { "@type": "HowToStep", "text": "Chill for an hour" }

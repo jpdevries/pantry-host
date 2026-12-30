@@ -36,6 +36,7 @@ describe('recipeTags', () => {
   it('splits a comma-separated string and adds the categories', () => {
     assert.deepEqual(recipeTags({ keywords: 'dessert, baked,', recipeCategory: 'Pie' }), ['dessert', 'baked', 'Pie']);
     assert.deepEqual(recipeTags({ recipeCategory: ['Pie', 'Snack'] }), ['Pie', 'Snack']);
+    assert.deepEqual(recipeTags({ keywords: 'pasta', recipeCategory: 'Dinner, Lunch, Pasta' }), ['pasta', 'Dinner', 'Lunch']);
     assert.deepEqual(recipeTags({}), []);
   });
 

@@ -1,4 +1,4 @@
-//! Port of `parseIngredientLine` from `packages/app/graphql-server.ts`.
+//! Port of `parseIngredientLine` from `packages/shared/src/ingredient-line.ts`.
 //!
 //! Takes a free-text recipe ingredient line ("1½ cups whole milk") and
 //! splits it into `(name, quantity, unit)`. Recognizes ASCII fractions,

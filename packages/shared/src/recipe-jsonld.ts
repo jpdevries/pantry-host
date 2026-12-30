@@ -25,8 +25,8 @@ export function findRecipeNode(data: any): any | null {
 
 /**
  * Tags from a schema.org Recipe: its keywords and categories, without repeats.
- * Keywords come as one comma-separated string or as a list, and a list entry
- * can itself hold several. Hearst sites also list their own page labels there
+ * Either can be one comma-separated string or a list, and a list entry can
+ * itself hold several (BBC Good Food: "Dinner, Lunch, Main course"). Hearst sites also list their own page labels there
  * ("contentId: 7519…", "sponsored: false"), so "label: value" entries are
  * dropped; the useful ones ("OCCASION: Christmas") also appear without a label.
  */
@@ -35,10 +35,8 @@ export function recipeTags(data: any, decode: (text: string) => string = (text) 
   const strings = (val: unknown) =>
     [val].flat().filter((v): v is string => typeof v === 'string').map(decode);
   const seen = new Set<string>();
-  return [
-    ...strings(data.keywords).flatMap((k) => k.split(',')),
-    ...strings(data.recipeCategory),
-  ]
+  return [...strings(data.keywords), ...strings(data.recipeCategory)]
+    .flatMap((text) => text.split(','))
     .map((tag) => tag.trim())
     .filter((tag) => {
       const key = tag.toLowerCase();

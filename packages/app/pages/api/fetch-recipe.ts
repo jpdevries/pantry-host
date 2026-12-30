@@ -1,5 +1,5 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
-import { findRecipeNode } from '@pantry-host/shared/recipe-jsonld';
+import { findRecipeNode, recipeTags } from '@pantry-host/shared/recipe-jsonld';
 
 interface ParsedRecipe {
   title?: string;
@@ -86,14 +86,7 @@ function extractFromLdJson(data: any): ParsedRecipe {
     servings: parseServings(data.recipeYield),
     prepTime: data.prepTime ? parseDuration(data.prepTime) : undefined,
     cookTime: data.cookTime ? parseDuration(data.cookTime) : undefined,
-    tags: [
-      ...(Array.isArray(data.keywords)
-        ? data.keywords.map((k: string) => typeof k === 'string' ? decodeEntities(k) : k)
-        : typeof data.keywords === 'string'
-          ? decodeEntities(data.keywords).split(',').map((k: string) => k.trim())
-          : []),
-      ...(data.recipeCategory ? [data.recipeCategory].flat().map((c: string) => typeof c === 'string' ? decodeEntities(c) : c) : []),
-    ].filter(Boolean),
+    tags: recipeTags(data, decodeEntities),
     photoUrl: parsePhotoUrl(data.image),
     ingredients: Array.isArray(data.recipeIngredient)
       ? data.recipeIngredient.map((line: string) => ({

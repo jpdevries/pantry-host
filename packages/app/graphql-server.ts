@@ -9,7 +9,7 @@ import { randomUUID } from 'crypto';
 import { processUploadedImage } from './lib/image-server.js';
 import { FEATURES } from './lib/features.js';
 import { generateRecipeICS, type ExportableRecipe } from '@pantry-host/shared/export-recipe';
-import { findRecipeNode } from '@pantry-host/shared/recipe-jsonld';
+import { findRecipeNode, recipeTags } from '@pantry-host/shared/recipe-jsonld';
 
 const PORT = parseInt(process.env.GRAPHQL_PORT ?? '4001', 10);
 
@@ -69,7 +69,7 @@ function parsePhotoUrl(val: unknown): string | undefined {
 const UNIT_MAP: Record<string, string> = {
   tablespoon: 'tbsp', tablespoons: 'tbsp', tbsp: 'tbsp', tbs: 'tbsp',
   teaspoon: 'tsp', teaspoons: 'tsp', tsp: 'tsp',
-  cup: 'cup', cups: 'cup',
+  cup: 'cup', cups: 'cup', c: 'cup',
   'fl oz': 'fl oz', 'fluid ounce': 'fl oz', 'fluid ounces': 'fl oz',
   pint: 'pt', pints: 'pt', pt: 'pt',
   quart: 'qt', quarts: 'qt', qt: 'qt',
@@ -161,11 +161,7 @@ function extractFromLdJson(data: any) {
     servings: parseServings(data.recipeYield),
     prepTime: data.prepTime ? parseDuration(data.prepTime) : undefined,
     cookTime: data.cookTime ? parseDuration(data.cookTime) : undefined,
-    tags: [
-      ...(Array.isArray(data.keywords) ? data.keywords : typeof data.keywords === 'string' ? data.keywords.split(',').map((k: string) => k.trim()) : []),
-      ...(data.recipeCategory ? [data.recipeCategory].flat() : []),
-    ].filter((t: string) => {
-      if (!t) return false;
+    tags: recipeTags(data).filter((t) => {
       // Drop SEO-stuffed tags that just restate the recipe title
       const title = (data.name || '').toLowerCase();
       const tag = t.toLowerCase();

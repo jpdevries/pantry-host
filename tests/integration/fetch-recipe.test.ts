@@ -56,7 +56,9 @@ describe('POST /fetch-recipe', () => {
       { ingredientName: 'cream cheese', quantity: 8, unit: 'oz' },
       { ingredientName: 'cayenne pepper', quantity: 0.25, unit: 'tsp' },
       { ingredientName: 'sherry', quantity: 2, unit: 'fl oz' },
+      { ingredientName: 'dried cranberries', quantity: 0.75, unit: 'cup' },
     ]);
+    assert.deepEqual(data.tags, ['American', 'Christmas', 'snack']);
   });
 
   // /heuristic.html has only "Ingredients" / "Instructions" headings, so this

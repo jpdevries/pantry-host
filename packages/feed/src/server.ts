@@ -1006,6 +1006,25 @@ function findRecipeNode(data: any): any | null {
   return data['@graph'] ? findRecipeNode(data['@graph']) : null;
 }
 
+// Also a copy from packages/shared/src/recipe-jsonld.ts, which has the why.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function recipeTags(data: any, decode: (text: string) => string = (text) => text): string[] {
+  const strings = (val: unknown) =>
+    [val].flat().filter((v): v is string => typeof v === 'string').map(decode);
+  const seen = new Set<string>();
+  return [
+    ...strings(data.keywords).flatMap((k) => k.split(',')),
+    ...strings(data.recipeCategory),
+  ]
+    .map((tag) => tag.trim())
+    .filter((tag) => {
+      const key = tag.toLowerCase();
+      if (!tag || /^[^:]+:\s/.test(tag) || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+}
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function extractFromLdJson(data: any) {
   return {
@@ -1015,11 +1034,7 @@ function extractFromLdJson(data: any) {
     servings: typeof data.recipeYield === 'number' ? data.recipeYield : typeof data.recipeYield === 'string' ? parseInt(data.recipeYield, 10) || undefined : undefined,
     prepTime: data.prepTime ? parseDuration(data.prepTime) : undefined,
     cookTime: data.cookTime ? parseDuration(data.cookTime) : undefined,
-    tags: [
-      ...(Array.isArray(data.keywords) ? data.keywords.map((k: string) => typeof k === 'string' ? decodeEntities(k) : k)
-        : typeof data.keywords === 'string' ? decodeEntities(data.keywords).split(',').map((k: string) => k.trim()) : []),
-      ...(data.recipeCategory ? [data.recipeCategory].flat().map((c: string) => typeof c === 'string' ? decodeEntities(c) : c) : []),
-    ].filter(Boolean),
+    tags: recipeTags(data, decodeEntities),
     photoUrl: parsePhotoUrl(data.image),
     ingredients: Array.isArray(data.recipeIngredient)
       ? data.recipeIngredient.map((line: string) => ({

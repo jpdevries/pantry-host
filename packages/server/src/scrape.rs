@@ -289,15 +289,19 @@ fn parse_photo_url(val: Option<&Value>) -> Option<String> {
     None
 }
 
+/// Keywords and categories without repeats, minus the "label: value" entries
+/// Hearst sites keep there ("contentId: 7519…"). Same rules as `recipeTags` in
+/// `packages/shared/src/recipe-jsonld.ts`, plus the title filter.
 fn build_tags(data: &Value, title: &str) -> Vec<String> {
     let mut raw: Vec<String> = Vec::new();
     if let Some(k) = data.get("keywords") {
         if let Some(s) = k.as_str() {
-            raw.extend(s.split(',').map(|s| s.trim().to_string()));
+            raw.extend(s.split(',').map(|s| s.to_string()));
         } else if let Some(arr) = k.as_array() {
             raw.extend(
                 arr.iter()
                     .filter_map(|v| v.as_str())
+                    .flat_map(|s| s.split(','))
                     .map(|s| s.to_string()),
             );
         }
@@ -313,8 +317,12 @@ fn build_tags(data: &Value, title: &str) -> Vec<String> {
             );
         }
     }
+    static LABELLED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[^:]+:\s").unwrap());
     let title_lower = title.to_lowercase();
+    let mut seen = std::collections::HashSet::new();
     raw.into_iter()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !LABELLED.is_match(t) && seen.insert(t.to_lowercase()))
         .filter(|t| filter_tag(t, &title_lower))
         .collect()
 }

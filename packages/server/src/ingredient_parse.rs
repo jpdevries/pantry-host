@@ -180,7 +180,8 @@ fn parse_ascii_quantity(raw: &str) -> Option<f64> {
 /// Match a unit prefix on `s` (case-insensitive). Returns the canonical form
 /// + the remaining slice (whitespace-trimmed start). The TS version replaces
 /// internal spaces with `\s+` and uses a `(?=\s|$)` lookahead; we use `\b`
-/// since every unit key ends in a word character.
+/// since every unit key ends in a word character. Abbreviations may carry a
+/// period ("8 oz. cream cheese", "2 fl. oz. rum"), which goes with the unit.
 fn match_unit(s: &str) -> (Option<String>, &str) {
     static UNIT_PATTERNS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
         let mut pairs: Vec<&(&str, &str)> = UNIT_MAP.iter().collect();
@@ -189,8 +190,8 @@ fn match_unit(s: &str) -> (Option<String>, &str) {
             .into_iter()
             .map(|&(key, canonical)| {
                 let escaped = regex::escape(key);
-                let pat_body = escaped.replace(' ', r"\s+");
-                let pat = format!(r"(?i)^{pat_body}\b");
+                let pat_body = escaped.replace(' ', r"\.?\s+");
+                let pat = format!(r"(?i)^{pat_body}\b\.?");
                 (Regex::new(&pat).unwrap(), canonical)
             })
             .collect()
@@ -270,6 +271,22 @@ mod tests {
         assert_eq!(p.quantity, Some(2.0));
         assert_eq!(p.unit.as_deref(), Some("fl oz"));
         assert_eq!(p.ingredient_name, "syrup");
+    }
+
+    #[test]
+    fn abbreviated_units_take_their_period_along() {
+        for (line, qty, unit, name) in [
+            ("8 oz. cream cheese, at room temperature", 8.0, "oz", "cream cheese, at room temperature"),
+            ("1/4 tsp. cayenne pepper", 0.25, "tsp", "cayenne pepper"),
+            ("1½ Tbsp. butter", 1.5, "tbsp", "butter"),
+            ("2 lbs. potatoes", 2.0, "lb", "potatoes"),
+            ("2 fl. oz. rum", 2.0, "fl oz", "rum"),
+        ] {
+            let p = parse_ingredient_line(line);
+            assert_eq!(p.quantity, Some(qty), "{line}");
+            assert_eq!(p.unit.as_deref(), Some(unit), "{line}");
+            assert_eq!(p.ingredient_name, name, "{line}");
+        }
     }
 
     #[test]

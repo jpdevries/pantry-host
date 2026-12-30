@@ -25,6 +25,32 @@ const MOCK_RECIPE_HTML = `<!doctype html>
 <body><h1>Mock Tomato Soup</h1></body>
 </html>`;
 
+// The whole LD-JSON block is a list, as on Hearst sites, and the units are
+// abbreviated with periods. The visible ingredient list is a decoy: if the
+// block is skipped, the heuristic picks it up and the instructions are lost.
+const MOCK_LIST_LDJSON_HTML = `<!doctype html>
+<html>
+<head>
+  <title>Easy Mock Cheese Ball Recipe - How to Make Mock Cheese Ball</title>
+  <script id="json-ld" type="application/ld+json">
+  [{
+    "@context": "https://schema.org",
+    "@type": "Recipe",
+    "name": "Mock Cheese Ball",
+    "image": ["https://example.com/cheese-ball.jpg"],
+    "recipeIngredient": ["8 oz. cream cheese", "1/4 tsp. cayenne pepper", "2 fl. oz. sherry"],
+    "recipeInstructions": [
+      { "@type": "HowToStep", "text": "Mix everything" },
+      { "@type": "HowToStep", "text": "Chill for an hour" }
+    ],
+    "recipeYield": "8 - 10 serving(s)",
+    "prepTime": "PT20M"
+  }]
+  </script>
+</head>
+<body><div class="ingredients"><ul><li>8 oz. cream cheese</li></ul></div></body>
+</html>`;
+
 // No LD-JSON, microdata, or class="*ingredient*" containers — only headings,
 // so /fetch-recipe has to fall through to the heuristic heading strategies.
 const MOCK_HEURISTIC_HTML = `<!doctype html>
@@ -190,6 +216,11 @@ export async function startMockServer(): Promise<MockServer> {
     if (req.method === 'GET' && req.url === '/recipe.html') {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       res.end(MOCK_RECIPE_HTML);
+      return;
+    }
+    if (req.method === 'GET' && req.url === '/list-ldjson.html') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(MOCK_LIST_LDJSON_HTML);
       return;
     }
     if (req.method === 'GET' && req.url === '/heuristic.html') {

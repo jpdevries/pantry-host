@@ -21,11 +21,11 @@ const UNIT_MAP: Record<string, string> = {
   pint: 'pt', pints: 'pt', pt: 'pt',
   quart: 'qt', quarts: 'qt', qt: 'qt',
   gallon: 'gal', gallons: 'gal', gal: 'gal',
-  milliliter: 'ml', milliliters: 'ml', ml: 'ml',
-  liter: 'l', liters: 'l',
+  milliliter: 'ml', milliliters: 'ml', millilitre: 'ml', millilitres: 'ml', ml: 'ml',
+  liter: 'L', liters: 'L', litre: 'L', litres: 'L', l: 'L',
   ounce: 'oz', ounces: 'oz', oz: 'oz',
   pound: 'lb', pounds: 'lb', lbs: 'lb', lb: 'lb',
-  gram: 'g', grams: 'g',
+  gram: 'g', grams: 'g', g: 'g',
   kilogram: 'kg', kilograms: 'kg', kg: 'kg',
   slice: 'slice', slices: 'slice',
   clove: 'clove', cloves: 'clove',
@@ -51,8 +51,26 @@ const UNICODE_FRACTIONS: Record<string, number> = {
 };
 const UNICODE_FRAC_RE = new RegExp(`^(\\d+)?\\s*([${Object.keys(UNICODE_FRACTIONS).join('')}])\\s+`);
 
+// An amount written against its unit: "500g", "1/2tsp.", "1½oz".
+const JOINED_RE = new RegExp(
+  `^((?:\\d+\\s+)?\\d+/\\d+|\\d*\\.?\\d+|\\d*\\s*[${Object.keys(UNICODE_FRACTIONS).join('')}])`
+  + `((?:${UNIT_KEYS.map((key) => key.replace(' ', '\\.?\\s+')).join('|')})\\.?)\\s+(\\S.*)$`,
+  'i',
+);
+
+/**
+ * "500g beef" → "500 g beef", so the rest of the parser can read it. A second
+ * amount after the first ("1lb 2oz beef") leaves the line as it is: taking
+ * only the first would record too little.
+ */
+function separateJoinedUnit(s: string): string {
+  const match = s.match(JOINED_RE);
+  if (!match || JOINED_RE.test(match[3])) return s;
+  return `${match[1]} ${match[2]} ${match[3]}`;
+}
+
 export function parseIngredientLine(line: string): IngredientLine {
-  let s = line.trim();
+  let s = separateJoinedUnit(line.trim());
   let quantity: number | null = null;
 
   // 1a. Unicode fraction characters, optionally preceded by a whole number (e.g. "1½", "½")

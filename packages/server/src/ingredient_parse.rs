@@ -3,9 +3,10 @@
 //! Takes a free-text recipe ingredient line ("1½ cups whole milk") and
 //! splits it into `(name, quantity, unit)`. Recognizes ASCII fractions,
 //! mixed numbers, decimals, integers, and the unicode vulgar-fraction
-//! characters. The unit map is the same 40-entry table the TS version
+//! characters. The unit map is the same table the TS version
 //! ships, matched longest-first so "tablespoon" wins over "tbs".
 
+use std::borrow::Cow;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -20,11 +21,12 @@ const UNIT_MAP: &[(&str, &str)] = &[
     ("pint", "pt"), ("pints", "pt"), ("pt", "pt"),
     ("quart", "qt"), ("quarts", "qt"), ("qt", "qt"),
     ("gallon", "gal"), ("gallons", "gal"), ("gal", "gal"),
-    ("milliliter", "ml"), ("milliliters", "ml"), ("ml", "ml"),
-    ("liter", "l"), ("liters", "l"),
+    ("milliliter", "ml"), ("milliliters", "ml"), ("millilitre", "ml"), ("millilitres", "ml"),
+    ("ml", "ml"),
+    ("liter", "L"), ("liters", "L"), ("litre", "L"), ("litres", "L"), ("l", "L"),
     ("ounce", "oz"), ("ounces", "oz"), ("oz", "oz"),
     ("pound", "lb"), ("pounds", "lb"), ("lbs", "lb"), ("lb", "lb"),
-    ("gram", "g"), ("grams", "g"),
+    ("gram", "g"), ("grams", "g"), ("g", "g"),
     ("kilogram", "kg"), ("kilograms", "kg"), ("kg", "kg"),
     ("slice", "slice"), ("slices", "slice"),
     ("clove", "clove"), ("cloves", "clove"),
@@ -47,7 +49,8 @@ pub struct ParsedIngredient {
 
 pub fn parse_ingredient_line(line: &str) -> ParsedIngredient {
     let trimmed = line.trim();
-    let (quantity, after_qty) = parse_quantity(trimmed);
+    let separated = separate_joined_unit(trimmed);
+    let (quantity, after_qty) = parse_quantity(&separated);
     let (unit, after_unit) = if quantity.is_some() {
         match_unit(after_qty)
     } else {
@@ -62,6 +65,25 @@ pub fn parse_ingredient_line(line: &str) -> ParsedIngredient {
         ingredient_name,
         quantity,
         unit,
+    }
+}
+
+/// "500g beef" → "500 g beef", so the rest of the parser can read it. A second
+/// amount after the first ("1lb 2oz beef") leaves the line as it is: taking
+/// only the first would record too little.
+fn separate_joined_unit(s: &str) -> Cow<'_, str> {
+    static JOINED: LazyLock<Regex> = LazyLock::new(|| {
+        let mut keys: Vec<&str> = UNIT_MAP.iter().map(|&(key, _)| key).collect();
+        keys.sort_by_key(|key| std::cmp::Reverse(key.len()));
+        let units = keys.join("|").replace(' ', r"\.?\s+");
+        Regex::new(&format!(
+            r"(?i)^((?:\d+\s+)?\d+/\d+|\d*\.?\d+|\d*\s*[½¼¾⅓⅔⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞])((?:{units})\.?)\s+(\S.*)$"
+        ))
+        .unwrap()
+    });
+    match JOINED.captures(s) {
+        Some(m) if !JOINED.is_match(&m[3]) => Cow::Owned(format!("{} {} {}", &m[1], &m[2], &m[3])),
+        _ => Cow::Borrowed(s),
     }
 }
 
@@ -301,6 +323,44 @@ mod tests {
             let p = parse_ingredient_line(line);
             assert_eq!(p.unit.as_deref(), unit, "{line}");
             assert_eq!(p.ingredient_name, name, "{line}");
+        }
+    }
+
+    #[test]
+    fn amount_written_against_its_unit() {
+        for (line, qty, unit, name) in [
+            ("500g beef mince", 500.0, "g", "beef mince"),
+            ("500 g beef mince", 500.0, "g", "beef mince"),
+            ("400ml crème fraîche", 400.0, "ml", "crème fraîche"),
+            ("1.5kg potatoes", 1.5, "kg", "potatoes"),
+            ("8oz. cheddar", 8.0, "oz", "cheddar"),
+            ("1/2tsp salt", 0.5, "tsp", "salt"),
+            ("1 1/2tbsp honey", 1.5, "tbsp", "honey"),
+            ("1½tsp cumin", 1.5, "tsp", "cumin"),
+            ("1L stock", 1.0, "L", "stock"),
+            ("2 litres water", 2.0, "L", "water"),
+            ("500g 00 flour", 500.0, "g", "00 flour"),
+        ] {
+            let p = parse_ingredient_line(line);
+            assert_eq!(p.quantity, Some(qty), "{line}");
+            assert_eq!(p.unit.as_deref(), Some(unit), "{line}");
+            assert_eq!(p.ingredient_name, name, "{line}");
+        }
+    }
+
+    #[test]
+    fn joined_amounts_it_cannot_read_stay_whole() {
+        for line in [
+            "1lb 2oz beef mince",
+            "500g/1lb 2oz beef mince",
+            "4cm piece ginger",
+            "400g",
+            "2-3tbsp olive oil",
+        ] {
+            let p = parse_ingredient_line(line);
+            assert_eq!(p.quantity, None, "{line}");
+            assert_eq!(p.unit, None, "{line}");
+            assert_eq!(p.ingredient_name, line);
         }
     }
 

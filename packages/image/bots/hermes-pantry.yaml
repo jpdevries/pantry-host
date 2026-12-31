@@ -1,0 +1,39 @@
+# The Pantry Host bot. Copied over the bot's own settings on every start.
+_config_version: 61
+model: {provider: anthropic, default: claude-sonnet-5-6}
+mcp_servers:
+  pantry-host:
+    url: "http://127.0.0.1:5001/mcp"
+    headers: {Authorization: "Bearer ${MCP_API_KEY}"}
+    timeout: 60
+    connect_timeout: 20
+    # Notices a restarted MCP server sooner.
+    keepalive_interval: 15
+    tools:
+      # An allowlist. The bot must never be able to delete recipes, menus,
+      # cookware or kitchens, so no delete_* tool belongs here.
+      include: [search_pantry, review_pantry, search_recipes, get_recipe, recipe_nutrition, recipe_allergens, list_cookware, get_cookware, list_kitchens, get_kitchen, list_menus, get_menu, add_ingredient, add_ingredients, add_pantry_alias, update_ingredient, remove_ingredient, create_recipe, update_recipe, set_recipe_photo, mark_recipe_cooked, queue_recipe, generate_recipes, add_cookware, update_cookware, create_menu, update_menu, toggle_recipe_in_menu, create_kitchen, update_kitchen]
+      resources: false
+      prompts: false
+platform_toolsets: {api_server: [pantry-host], telegram: [pantry-host], cli: [pantry-host]}
+agent:
+  reasoning_effort: medium
+  disabled_toolsets: [web, search, x_search, vision, video, image_gen, video_gen, computer_use, terminal, skills, browser, cronjob, file, tts, todo, memory, session_search, connections, project, bot_room, desktop_ui, onboarding, catalog, clarify, code_execution, delegation, kanban, discord, discord_admin, debugging, safe, mobile_device]
+tools: {tool_search: {enabled: "off"}}
+memory: {memory_enabled: false, user_profile_enabled: false, nudge_interval: 0}
+skills: {creation_nudge_interval: 0}
+auxiliary: {background_review: {enabled: false}}
+plugins: {auto_apply: false, auto_update_check_hours: 0}
+security: {allow_lazy_installs: false}
+auth: {adopt_external_logins: false}
+telemetry: {shared_metrics: {enabled: false, send: false}}
+# Strangers get silence. Who may talk to the bot is TELEGRAM_ALLOWED_USERS.
+unauthorized_dm_behavior: ignore
+platforms:
+  telegram:
+    extra:
+      allow_admin_from: ["0"]            # no real user: nobody is an admin
+      user_allowed_commands: [new, stop]
+      group_allow_admin_from: ["0"]
+      group_user_allowed_commands: [new, stop]
+      command_menu: {max_commands: 4, priority_mode: replace, priority: [new, stop, help, whoami]}

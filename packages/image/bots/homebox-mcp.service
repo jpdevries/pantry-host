@@ -1,0 +1,47 @@
+[Unit]
+Description=HomeBox MCP server (lets the Telegram bot use HomeBox)
+Documentation=https://github.com/jpdevries/pantry-host/blob/main/packages/image/README.md
+After=network.target homebox.service
+Wants=homebox.service
+# Off until the owner has run `sudo pantry-bot-setup homebox`.
+ConditionPathExists=/etc/pantry-bots/homebox-api-key.env
+StartLimitIntervalSec=0
+
+[Service]
+# The bot's own account, because Hermes saves the photos people send it so that no
+# other account can read them, and this server attaches them to items.
+User=hermes-homebox
+Group=hermes-homebox
+# The tool that attaches a photo takes any path, so show it no other app's data.
+TemporaryFileSystem=/var/lib:ro
+BindReadOnlyPaths=/var/lib/hermes-homebox/.hermes/cache/images
+# /proc too: it holds this server's keys, and the bot's, which has the same account.
+InaccessiblePaths=/etc/pantry-bots /proc
+WorkingDirectory=/
+# As root (+): make the key this server and the bot share, once per card.
+ExecStartPre=+/usr/local/lib/pantry-bots/make-key /etc/pantry-bots/homebox-mcp-key.env MCP_API_KEY
+EnvironmentFile=-/etc/pantry-bots/homebox-mcp-key.env
+EnvironmentFile=/etc/pantry-bots/homebox-api-key.env
+Environment=NODE_ENV=production
+Environment=HOMEBOX_BASE_URL=http://127.0.0.1:7745
+Environment=MCP_HOST=127.0.0.1
+Environment=MCP_PORT=5002
+# Never start without a key: the server would then answer anyone.
+ExecStart=/bin/sh -c '[ -n "$MCP_API_KEY" ] && exec /usr/local/lib/node/bin/node /usr/local/lib/homebox-mcp/homebox-mcp.mjs --http'
+Restart=always
+RestartSec=5s
+
+# If memory runs short, lose this before the apps.
+MemoryMax=300M
+OOMScoreAdjust=600
+Nice=10
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -3,6 +3,8 @@ import { createServer } from './server.js';
 
 if (process.argv.includes('--http')) {
   const PORT = parseInt(process.env.MCP_PORT ?? '5001', 10);
+  // Every interface by default. Set 127.0.0.1 when only programs on this machine use it.
+  const HOST = process.env.MCP_HOST || '0.0.0.0';
   const API_KEY = process.env.MCP_API_KEY;
 
   const { StreamableHTTPServerTransport } = await import(
@@ -86,8 +88,8 @@ if (process.argv.includes('--http')) {
     }
   });
 
-  httpServer.listen(PORT, '0.0.0.0', () => {
-    console.error(`PantryHost MCP server (HTTP) listening on http://0.0.0.0:${PORT}/mcp`);
+  httpServer.listen(PORT, HOST, () => {
+    console.error(`PantryHost MCP server (HTTP) listening on http://${HOST}:${PORT}/mcp`);
     if (API_KEY) console.error('API key authentication enabled');
   });
 } else {

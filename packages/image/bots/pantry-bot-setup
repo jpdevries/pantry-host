@@ -1,0 +1,58 @@
+#!/bin/bash
+# pantry-bot-setup [pantry|homebox] — enter a bot's keys on the Pi, then start it.
+# Nothing typed here is shown, logged, or passed on a command line.
+set -euo pipefail
+BOT="${1:-pantry}"
+case "$BOT" in
+  pantry|homebox) ;;
+  *) echo "Usage: sudo pantry-bot-setup [pantry|homebox]" >&2; exit 1 ;;
+esac
+[ "$(id -u)" -eq 0 ] || { echo "Run it with sudo: sudo pantry-bot-setup $BOT" >&2; exit 1; }
+
+[ -f "/etc/systemd/system/hermes-$BOT.service" ] || { echo "This card was made without the $BOT bot." >&2; exit 1; }
+
+DIR=/etc/pantry-bots
+echo "Setting up the $BOT bot. Each bot needs its own bot token, and a token works"
+echo "on one machine at a time. If this bot already runs somewhere else, stop it"
+echo "there first."
+echo
+
+ask() { # ask VARIABLE PROMPT PATTERN HINT [show]
+  local value
+  while :; do
+    if [ "${5:-}" = show ]; then read -r -p "$2: " value; else read -r -s -p "$2 (hidden): " value; echo; fi
+    [[ "$value" =~ $3 ]] && break
+    echo "  That doesn't look right. $4"
+  done
+  printf -v "$1" '%s' "$value"
+}
+save() { # save FILE — from stdin, readable by root only
+  umask 077
+  mkdir -p "$DIR"
+  cat > "$DIR/$1.new"
+  mv -f "$DIR/$1.new" "$DIR/$1"
+}
+
+ask TOKEN "Telegram bot token" '^[0-9]+:[A-Za-z0-9_-]{30,}$' "It has a number, a colon and a long code, from @BotFather."
+for other in "$DIR"/hermes-*.env; do
+  [ -f "$other" ] && [ "$other" != "$DIR/hermes-$BOT.env" ] || continue
+  # Compared inside bash, so the token is never on a command line.
+  if [[ "$(< "$other")" == *"TELEGRAM_BOT_TOKEN=$TOKEN"$'\n'* ]]; then
+    echo "The other bot on this Pi already uses that token. Make a second bot with @BotFather." >&2
+    exit 1
+  fi
+done
+ask ANTHROPIC "Anthropic API key" '^sk-ant-[A-Za-z0-9_-]+$' "It starts with sk-ant-."
+ask USERS "Telegram user IDs that may use the bot, separated by commas" '^[0-9]+(,[0-9]+)*$' "Numbers only, for example 12345678,87654321." show
+if [ "$BOT" = homebox ]; then
+  ask HOMEBOX "HomeBox API key" '^hb_[A-Za-z0-9_-]+$' "It starts with hb_. Make one in HomeBox, on your profile page under API Keys."
+  printf 'HOMEBOX_API_KEY=%s\n' "$HOMEBOX" | save homebox-api-key.env
+  systemctl restart homebox-mcp.service
+fi
+printf 'TELEGRAM_BOT_TOKEN=%s\nANTHROPIC_API_KEY=%s\nTELEGRAM_ALLOWED_USERS=%s\n' \
+  "$TOKEN" "$ANTHROPIC" "$USERS" | save "hermes-$BOT.env"
+systemctl restart "hermes-$BOT.service"
+systemctl restart "$BOT-siri.service"
+echo "Saved. The bot is starting; send it a message in a minute."
+echo "Its log: sudo journalctl -u hermes-$BOT -f"
+echo "To use it with Siri too: sudo pantry-siri-setup"

@@ -1,0 +1,37 @@
+[Unit]
+Description=HomeBox Siri relay (lets a Siri shortcut ask the HomeBox bot)
+Documentation=https://github.com/jpdevries/pantry-host/blob/main/packages/image/README.md
+After=hermes-homebox.service
+Wants=hermes-homebox.service
+# Off until the owner has set up the bot it asks.
+ConditionPathExists=/etc/pantry-bots/hermes-homebox.env
+StartLimitIntervalSec=0
+
+[Service]
+DynamicUser=yes
+# As root (+): the key this relay and the bot share, made once per card.
+ExecStartPre=+/usr/local/lib/pantry-bots/make-key /etc/pantry-bots/hermes-homebox-api-key.env API_SERVER_KEY
+EnvironmentFile=-/etc/pantry-bots/hermes-homebox-api-key.env
+Environment=NODE_ENV=production
+Environment="RELAY_NAME=HomeBox"
+# Only this Pi can reach it, until `sudo pantry-siri-setup` shares it on the tailnet.
+Environment=RELAY_PORT=3005
+Environment=HERMES_PORT=8642
+ExecStart=/usr/local/lib/node/bin/node /usr/local/lib/pantry-bots/siri-relay.mjs
+Restart=always
+RestartSec=5s
+
+# If memory runs short, lose this before the apps.
+MemoryMax=150M
+OOMScoreAdjust=600
+Nice=10
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+
+[Install]
+WantedBy=multi-user.target

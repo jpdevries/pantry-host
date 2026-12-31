@@ -11,7 +11,8 @@
 //!   Unavailable                       (no binary)
 //!   NotConnected                      (binary present, BackendState != Running)
 //!   AwaitingAuth { auth_url, .. }     (tailscale up in flight, login URL captured)
-//!   ConnectedNoServe { tailnet }      (Running, but serve doesn't expose our port)
+//!   ConnectedNoServe { tailnet, .. }  (Running, but serve doesn't expose our port
+//!                                      under the device's current name)
 //!   Configured { url, tailnet }       (Running + serve exposes :443 → 127.0.0.1:$port)
 //! ```
 //!
@@ -174,6 +175,11 @@ pub enum TailscaleState {
     },
     ConnectedNoServe {
         tailnet: String,
+        /// The address that worked before the device was renamed.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        previous_url: Option<String>,
+        /// Enabling HTTPS would replace something else served there.
+        replaces_other: bool,
     },
     Configured {
         url: String,
@@ -203,7 +209,7 @@ struct SelfNode {
 
 /// Subset of `tailscale serve status --json`. Layout (as of 1.x):
 /// `{ "TCP": {"443": {"HTTPS": true}}, "Web": {"<host>:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:4001"}}}} }`.
-/// We only need to know whether *some* handler proxies our local port.
+/// We only need to know which entries proxy our local port. See [`check_serve`].
 #[derive(Debug, Deserialize, Default)]
 struct ServeStatusJson {
     #[serde(rename = "Web", default)]
@@ -245,11 +251,17 @@ pub fn read_status(
     }
 
     let tailnet = pretty_tailnet(&status);
-    let serve_url = check_serve(&info.path, graphql_port, &status);
+    let serve: ServeStatusJson =
+        run_json(&info.path, &["serve", "status", "--json"]).unwrap_or_default();
+    let found = check_serve(&serve, graphql_port, &status);
 
-    match serve_url {
+    match found.url {
         Some(url) => TailscaleState::Configured { url, tailnet },
-        None => TailscaleState::ConnectedNoServe { tailnet },
+        None => TailscaleState::ConnectedNoServe {
+            tailnet,
+            previous_url: found.previous_url,
+            replaces_other: found.replaces_other,
+        },
     }
 }
 
@@ -275,32 +287,64 @@ fn pretty_tailnet(s: &StatusJson) -> String {
     s.magic_dns_suffix.trim_end_matches('.').to_string()
 }
 
-fn check_serve(bin: &std::path::Path, graphql_port: u16, s: &StatusJson) -> Option<String> {
-    let serve: ServeStatusJson = run_json(bin, &["serve", "status", "--json"]).ok()?;
+/// What `tailscale serve` has for us, as far as the UI cares.
+#[derive(Debug, Default, PartialEq)]
+struct ServeCheck {
+    /// The working HTTPS address, on the name the device has now.
+    url: Option<String>,
+    /// An address on a name the device no longer has.
+    previous_url: Option<String>,
+    /// Something else answers at the root of the HTTPS address, and
+    /// [`enable_serve`] would replace it.
+    replaces_other: bool,
+}
+
+/// Look for our port among the served entries, each keyed `<host>:<port>` with
+/// a Handlers map of `<path>` → `{ Proxy: "..." }`.
+///
+/// `tailscale serve` files an entry under the name the device had at the time
+/// and leaves it there when the device is renamed. Certificates are only issued
+/// for the current name, so an entry under any other one is dead. Serving again
+/// adds an entry for the new name beside the old one, which is harmless.
+fn check_serve(serve: &ServeStatusJson, graphql_port: u16, s: &StatusJson) -> ServeCheck {
     let needle = serve_target(graphql_port);
-    // Each `Web` entry is keyed by `<host>:<port>` and has a Handlers map
-    // of `<path>` → `{ Proxy: "..." }`. Walk both layers looking for a
-    // proxy that points at our local port.
+    let dns_name = s
+        .self_node
+        .as_ref()
+        .map(|n| n.dns_name.trim_end_matches('.'))
+        .unwrap_or("");
+    let mut found = ServeCheck::default();
     for (host_key, val) in serve.web.iter() {
-        let handlers = val.get("Handlers")?.as_object()?;
-        for (_path, h) in handlers.iter() {
-            let proxy = h.get("Proxy").and_then(|v| v.as_str()).unwrap_or("");
-            if proxy == needle {
-                // Found it. Compose the user-facing URL from the host key
-                // (e.g. `pantry-host.tail-1234.ts.net:443`) + the tailnet
-                // suffix as a fallback.
-                let host = host_key.split(':').next().unwrap_or(host_key);
-                if !host.is_empty() {
-                    return Some(format!("https://{host}"));
-                }
-                let tn = pretty_tailnet(s);
-                if !tn.is_empty() {
-                    return Some(format!("https://{tn}"));
-                }
+        let Some(handlers) = val.get("Handlers").and_then(|h| h.as_object()) else {
+            continue;
+        };
+        let (host, port) = host_key.rsplit_once(':').unwrap_or((host_key, ""));
+        let is_ours = handlers
+            .values()
+            .any(|h| h.get("Proxy").and_then(|v| v.as_str()) == Some(needle.as_str()));
+        // With no name to compare against, take the entry's word for it.
+        let is_current =
+            dns_name.is_empty() || host.is_empty() || host.eq_ignore_ascii_case(dns_name);
+
+        if is_ours && is_current {
+            let host = if host.is_empty() {
+                pretty_tailnet(s)
+            } else {
+                host.to_string()
+            };
+            if !host.is_empty() {
+                return ServeCheck {
+                    url: Some(format!("https://{host}")),
+                    ..Default::default()
+                };
             }
+        } else if is_ours {
+            found.previous_url = Some(format!("https://{host}"));
+        } else if is_current && port == "443" && handlers.contains_key("/") {
+            found.replaces_other = true;
         }
     }
-    None
+    found
 }
 
 fn run_json<T: for<'de> Deserialize<'de>>(
@@ -482,4 +526,164 @@ pub fn serve_target(port: u16) -> String {
 
 pub fn serve_args(target: &str) -> [&str; 4] {
     ["serve", "--bg", "--https=443", target]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const OURS: &str = "http://127.0.0.1:80";
+
+    fn status(dns_name: &str) -> StatusJson {
+        serde_json::from_value(json!({
+            "BackendState": "Running",
+            "Self": { "DNSName": dns_name, "HostName": "pantry" },
+            "MagicDNSSuffix": "example.ts.net",
+        }))
+        .unwrap()
+    }
+
+    /// `tailscale serve status --json` with these `Web` entries.
+    fn check(web: serde_json::Value, dns_name: &str) -> ServeCheck {
+        let serve = json!({ "TCP": { "443": { "HTTPS": true } }, "Web": web });
+        check_serve(
+            &serde_json::from_value(serve).unwrap(),
+            80,
+            &status(dns_name),
+        )
+    }
+
+    fn root(proxy: &str) -> serde_json::Value {
+        json!({ "Handlers": { "/": { "Proxy": proxy } } })
+    }
+
+    fn url(url: &str) -> ServeCheck {
+        ServeCheck {
+            url: Some(url.into()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn an_entry_for_the_current_name_counts() {
+        let web = json!({ "new-name.example.ts.net:443": root(OURS) });
+        let expected = url("https://new-name.example.ts.net");
+        assert_eq!(check(web.clone(), "new-name.example.ts.net."), expected);
+        assert_eq!(check(web, "New-Name.example.ts.net"), expected);
+    }
+
+    #[test]
+    fn an_entry_for_an_old_name_does_not() {
+        let web = json!({ "old-name.example.ts.net:443": root(OURS) });
+        assert_eq!(
+            check(web, "new-name.example.ts.net."),
+            ServeCheck {
+                previous_url: Some("https://old-name.example.ts.net".into()),
+                ..Default::default()
+            }
+        );
+    }
+
+    #[test]
+    fn a_repaired_device_uses_the_current_name_whichever_comes_first() {
+        for (old, new) in [("a-name", "b-name"), ("b-name", "a-name")] {
+            let mut web = serde_json::Map::new();
+            web.insert(format!("{old}.example.ts.net:443"), root(OURS));
+            web.insert(format!("{new}.example.ts.net:443"), root(OURS));
+            assert_eq!(
+                check(web.into(), &format!("{new}.example.ts.net.")),
+                url(&format!("https://{new}.example.ts.net"))
+            );
+        }
+    }
+
+    #[test]
+    fn without_a_dns_name_any_entry_counts() {
+        let web = json!({ "some-name.example.ts.net:443": root(OURS) });
+        assert_eq!(check(web, ""), url("https://some-name.example.ts.net"));
+    }
+
+    #[test]
+    fn an_entry_without_handlers_is_skipped() {
+        let web = json!({
+            "a-name.example.ts.net:8443": {},
+            "new-name.example.ts.net:443": root(OURS),
+        });
+        assert_eq!(
+            check(web, "new-name.example.ts.net."),
+            url("https://new-name.example.ts.net")
+        );
+    }
+
+    #[test]
+    fn notices_what_enabling_https_would_replace() {
+        let replaces = |web| check(web, "new-name.example.ts.net.").replaces_other;
+        let other = "http://127.0.0.1:9000";
+        assert!(replaces(
+            json!({ "new-name.example.ts.net:443": root(other) })
+        ));
+        // Neither another port, another path nor a dead name is in the way.
+        assert!(!replaces(
+            json!({ "new-name.example.ts.net:8443": root(other) })
+        ));
+        assert!(!replaces(
+            json!({ "old-name.example.ts.net:443": root(other) })
+        ));
+        assert!(!replaces(json!({
+            "new-name.example.ts.net:443": { "Handlers": { "/app": { "Proxy": other } } }
+        })));
+        assert_eq!(
+            check(json!({}), "new-name.example.ts.net."),
+            ServeCheck::default()
+        );
+    }
+
+    #[test]
+    fn a_rename_then_enabling_again_end_to_end() {
+        use std::os::unix::fs::PermissionsExt;
+        // A stand-in that files served entries under its current name, as
+        // `tailscale serve` does, and keeps the old one.
+        let dir = std::env::temp_dir().join(format!("pantry-tailscale-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("tailscale");
+        let script = r#"#!/bin/sh
+old='"old-name.example.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:80"}}}'
+new='"new-name.example.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:80"}}}'
+case "$*" in
+  "status --json") echo '{"BackendState":"Running","Self":{"DNSName":"new-name.example.ts.net."}}' ;;
+  "serve status --json")
+    if [ -e "$0.served" ]; then echo "{\"Web\":{$old,$new}}"; else echo "{\"Web\":{$old}}"; fi ;;
+  "serve --bg --https=443 http://127.0.0.1:80") : > "$0.served" ;;
+  *) exit 1 ;;
+esac
+"#;
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let info = TailscaleInfo {
+            path,
+            version: "test".into(),
+        };
+        let read = || json!(read_status(Some(&info), &ConnectStateHandle::default(), 80));
+
+        assert_eq!(
+            read(),
+            json!({
+                "state": "connected_no_serve",
+                "tailnet": "new-name.example.ts.net",
+                "previous_url": "https://old-name.example.ts.net",
+                "replaces_other": false,
+            })
+        );
+        enable_serve(&info, 80).unwrap();
+        assert_eq!(
+            read(),
+            json!({
+                "state": "configured",
+                "tailnet": "new-name.example.ts.net",
+                "url": "https://new-name.example.ts.net",
+            })
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

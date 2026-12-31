@@ -186,6 +186,12 @@ export default function Tailscale() {
           <p className="text-sm text-[var(--color-text-secondary)] mb-4">
             One more step: turn on the secure tunnel so your other devices can reach this pantry.
             It takes a few seconds.
+            {state.previous_url && (
+              <> This device has a new name in Tailscale, so its old address, {state.previous_url}, no longer works.</>
+            )}
+            {state.replaces_other && (
+              <> Something else on this device uses its secure address now. Pantry Host will replace it.</>
+            )}
           </p>
           <button
             type="button"

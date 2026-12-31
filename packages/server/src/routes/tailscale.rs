@@ -1,9 +1,9 @@
-//! HTTP surface for the installer's Tailscale step.
+//! HTTP surface for the installer's Tailscale step and Settings → Secure address.
 //!
-//!   GET  /api/tailscale/status        → TailscaleState (public; the SPA
-//!                                        polls this during the connect
-//!                                        flow and needs to see updates
-//!                                        without owner creds)
+//!   GET  /api/tailscale/status        → TailscaleState plus `canChange`
+//!                                        (public; the SPA polls this during
+//!                                        the connect flow and needs to see
+//!                                        updates without owner creds)
 //!   POST /api/tailscale/connect       → spawn `tailscale up`; idempotent
 //!   POST /api/tailscale/enable-serve  → run `tailscale serve --bg
 //!                                        --https=443` against our port
@@ -49,9 +49,9 @@ fn registration_hostname() -> String {
     "pantry-host".to_string()
 }
 
-pub async fn status(State(state): State<Arc<AppState>>) -> Response {
+pub async fn status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let s = compute_status(&state).await;
-    json_response(StatusCode::OK, json!(s))
+    json_response(StatusCode::OK, body(&s, is_owner(&headers)))
 }
 
 pub async fn connect(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
@@ -70,7 +70,7 @@ pub async fn connect(State(state): State<Arc<AppState>>, headers: HeaderMap) -> 
     // URL appears (which can take up to ~1s); the SPA continues to poll
     // /status to pick that up.
     let s = compute_status(&state).await;
-    json_response(StatusCode::ACCEPTED, json!(s))
+    json_response(StatusCode::ACCEPTED, body(&s, true))
 }
 
 pub async fn enable_serve_route(
@@ -91,7 +91,7 @@ pub async fn enable_serve_route(
     match res {
         Ok(Ok(())) => {
             let s = compute_status(&state).await;
-            json_response(StatusCode::OK, json!(s))
+            json_response(StatusCode::OK, body(&s, true))
         }
         Ok(Err(e)) => json_response(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -102,6 +102,13 @@ pub async fn enable_serve_route(
             json!({ "error": format!("join error: {e}") }),
         ),
     }
+}
+
+/// The state, and whether whoever asked may use the POST endpoints.
+fn body(state: &TailscaleState, can_change: bool) -> serde_json::Value {
+    let mut body = json!(state);
+    body["canChange"] = json!(can_change);
+    body
 }
 
 async fn compute_status(state: &Arc<AppState>) -> TailscaleState {

@@ -115,7 +115,7 @@ async fn tailscale_for_summary(state: &Arc<AppState>) -> serde_json::Value {
         TailscaleState::NotConnected | TailscaleState::AwaitingAuth { .. } => {
             json!({ "state": "not_configured" })
         }
-        TailscaleState::ConnectedNoServe { tailnet } => {
+        TailscaleState::ConnectedNoServe { tailnet, .. } => {
             // Signed in but no HTTPS yet — surface that so Summary can
             // nudge the user back into the Tailscale step.
             json!({ "state": "connecting", "label": tailnet })

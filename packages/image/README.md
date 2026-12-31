@@ -284,6 +284,10 @@ packages/server/scripts/update-pi-by-hand.sh pi@pantry.local packages/server/dis
 Or let it look after itself: the last step of setup has this ticked, and it can be
 changed under Settings → Software updates.
 
+Renaming the Pi in Tailscale stops its `https://` address working. Open
+`http://pantry.local/settings` and press **Enable secure access** under Secure
+address to get one for the new name.
+
 **Pis flashed from an older image** keep the old layout (server in
 `~/server`, running as the login user with passwordless `sudo`), and a newer
 binary still works there. To get the new one, reflash. Copy

@@ -28,7 +28,7 @@ export type TailscaleState =
   | { state: 'unavailable'; reason: string }
   | { state: 'not_connected' }
   | { state: 'awaiting_auth'; auth_url: string }
-  | { state: 'connected_no_serve'; tailnet: string }
+  | { state: 'connected_no_serve'; tailnet: string; previous_url?: string; replaces_other: boolean }
   | { state: 'configured'; url: string; tailnet: string };
 
 export type BlueskyState =

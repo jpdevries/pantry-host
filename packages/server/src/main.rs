@@ -25,6 +25,7 @@ mod ingredient_parse;
 mod installer;
 mod iso_duration;
 mod models;
+mod name_search;
 mod pantry_decrement;
 mod privileged;
 mod release;

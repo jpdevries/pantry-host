@@ -11,7 +11,7 @@ export function registerIngredientTools(server: McpServer) {
     'search_pantry',
     'Search pantry ingredients. Returns rows including `aliases` (alternative names that participate in recipe matching), `barcode`, `productMeta` (a JSON-encoded blob of allowlisted metadata), `expiresAt` (a stated best-by date or null; estimates are not stored — use review_pantry for them), `stockedAt` (when stock last came in) and `updatedAt`. IMPORTANT: the `barcode` field is **overloaded** — it stores any printed product identifier, which may be a UPC/EAN (8/12/13-digit, packaged goods, backed by Open Food Facts) OR a PLU (4-digit for conventional produce, 5-digit starting with 9 for organic; backed by the IFPS dataset). Detect the type from length. `productMeta` has `plu_source: "ifps"` set on PLU-sourced rows and different fields (`commodity`, `variety`, `size`, `organic`, `category`) than OFF-sourced rows (`nutriments`, `nutriscore_grade`, etc.). The barcode + productMeta fields are populated only for rows scanned with STORE_BARCODE_META on (off by default).',
     {
-      name: z.string().optional().describe('Search by ingredient name (partial match, case-insensitive)'),
+      name: z.string().optional().describe('Search by ingredient name (partial match, case-insensitive, singular or plural)'),
       tags: z.array(z.string()).optional().describe('Filter by ingredient tags (AND match)'),
       kitchenSlug: z.string().optional().describe('Kitchen slug (default: home)'),
     },

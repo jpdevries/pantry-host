@@ -2,6 +2,7 @@ import SchemaBuilder from '@pothos/core';
 import { join } from 'path';
 import { randomUUID } from 'node:crypto';
 import sql, { bulkInsert } from '@/lib/db';
+import { nameSearchGlobs } from '@pantry-host/shared/name-search';
 import { planPantryDecrement, type PantryChange } from '@pantry-host/shared/pantry-decrement';
 import { convert, normalizeUnit } from '@pantry-host/shared/units';
 import { generateRecipes as aiGenerateRecipes } from '@/lib/claude';
@@ -389,13 +390,16 @@ builder.queryField('ingredients', (t) =>
       const kitchenId = await resolveKitchenId(kitchenSlug);
       const hasTags = !!tags?.length;
       const hasName = !!name;
+      // Singular and plural forms match each other; see name-search.ts.
+      const nameGlobs = JSON.stringify(nameSearchGlobs(name ?? ''));
       // Tag containment (PG `tags @> ARRAY[...]`) → JSON1 helper:
       //   NOT EXISTS (any query tag missing from row tags)
       if (hasName && hasTags) {
         return sql`
           SELECT * FROM ingredients
           WHERE kitchen_id = ${kitchenId}
-            AND name LIKE ${'%' + name + '%'} COLLATE NOCASE
+            AND (name LIKE ${'%' + name + '%'} COLLATE NOCASE
+              OR EXISTS (SELECT 1 FROM json_each(${nameGlobs}) AS g WHERE ' ' || lower(name) || ' ' GLOB g.value))
             AND NOT EXISTS (
               SELECT 1 FROM json_each(${JSON.stringify(tags)}) AS q
               WHERE q.value NOT IN (SELECT value FROM json_each(tags))
@@ -404,7 +408,13 @@ builder.queryField('ingredients', (t) =>
         `;
       }
       if (hasName) {
-        return sql`SELECT * FROM ingredients WHERE kitchen_id = ${kitchenId} AND name LIKE ${'%' + name + '%'} COLLATE NOCASE ORDER BY name`;
+        return sql`
+          SELECT * FROM ingredients
+          WHERE kitchen_id = ${kitchenId}
+            AND (name LIKE ${'%' + name + '%'} COLLATE NOCASE
+              OR EXISTS (SELECT 1 FROM json_each(${nameGlobs}) AS g WHERE ' ' || lower(name) || ' ' GLOB g.value))
+          ORDER BY name
+        `;
       }
       if (hasTags) {
         return sql`

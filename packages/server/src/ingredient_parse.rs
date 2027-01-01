@@ -48,8 +48,8 @@ pub struct ParsedIngredient {
 }
 
 pub fn parse_ingredient_line(line: &str) -> ParsedIngredient {
-    let trimmed = line.trim();
-    let tidied = tidy_amount(trimmed);
+    let line = drop_prices(line);
+    let tidied = tidy_amount(&line);
     let (quantity, after_qty) = parse_quantity(&tidied);
     let (unit, after_unit) = if quantity.is_some() {
         match_unit(after_qty)
@@ -59,13 +59,29 @@ pub fn parse_ingredient_line(line: &str) -> ParsedIngredient {
     let ingredient_name = if quantity.is_some() {
         after_unit.trim().to_string()
     } else {
-        trimmed.to_string()
+        line
     };
     ParsedIngredient {
         ingredient_name,
         quantity,
         unit,
     }
+}
+
+/// Take the cost off a line. Budget Bytes prints one in brackets after every
+/// ingredient: "olive oil ($0.17)", or after a note, "onion (diced, $0.95)",
+/// which becomes "onion (diced)". Some carry a footnote star: "($0.18*)".
+fn drop_prices(line: &str) -> String {
+    static PATTERNS: LazyLock<(Regex, Regex)> = LazyLock::new(|| {
+        let price = r"[$£€]\s?\d+(?:[.,]\d{1,2})?\s*\**";
+        (
+            Regex::new(&format!(r"\s*\(\s*{price}\s*\)")).unwrap(),
+            Regex::new(&format!(r"\s*[,;]\s*{price}\s*\)")).unwrap(),
+        )
+    });
+    let (price_only, price_after_note) = &*PATTERNS;
+    let s = price_only.replace_all(line, "");
+    price_after_note.replace_all(&s, ")").trim().to_string()
 }
 
 /// Put the amount in the form the rest of the parser reads: "500g beef" →
@@ -389,6 +405,31 @@ mod tests {
             assert_eq!(p.quantity, None, "{line}");
             assert_eq!(p.unit, None, "{line}");
             assert_eq!(p.ingredient_name, line);
+        }
+    }
+
+    #[test]
+    fn bracketed_prices_are_dropped() {
+        for (line, qty, unit, name) in [
+            ("1 Tbsp olive oil ($0.17)", Some(1.0), Some("tbsp"), "olive oil"),
+            ("1 yellow onion (diced, $0.95)", Some(1.0), None, "yellow onion (diced)"),
+            ("1 Tbsp olive oil ($0.18*)", Some(1.0), Some("tbsp"), "olive oil"),
+            (
+                "4 fully-cooked chicken sausage links (about 12 oz) ($4.99)",
+                Some(4.0),
+                None,
+                "fully-cooked chicken sausage links (about 12 oz)",
+            ),
+            ("1 small red onion (£0.42), sliced", Some(1.0), None, "small red onion, sliced"),
+            ("salt and pepper ($0.05)", None, None, "salt and pepper"),
+            // Brackets without a price, and a price that is part of the wording.
+            ("2 cans black beans (15 oz. each)", Some(2.0), Some("can"), "black beans (15 oz. each)"),
+            ("1 $5 rotisserie chicken", Some(1.0), None, "$5 rotisserie chicken"),
+        ] {
+            let p = parse_ingredient_line(line);
+            assert_eq!(p.quantity, qty, "{line}");
+            assert_eq!(p.unit.as_deref(), unit, "{line}");
+            assert_eq!(p.ingredient_name, name, "{line}");
         }
     }
 

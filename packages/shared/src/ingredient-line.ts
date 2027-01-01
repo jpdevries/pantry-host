@@ -77,8 +77,21 @@ function tidyAmount(line: string): string {
   return `${match[1]} ${match[2]} ${match[3]}`;
 }
 
-export function parseIngredientLine(line: string): IngredientLine {
-  let s = tidyAmount(line.trim());
+// A cost in brackets, as Budget Bytes prints after every ingredient:
+// "olive oil ($0.17)", or after a note, "onion (diced, $0.95)". Some carry a
+// footnote star: "($0.18*)".
+const PRICE = '[$£€]\\s?\\d+(?:[.,]\\d{1,2})?\\s*\\**';
+const PRICE_ONLY_RE = new RegExp(`\\s*\\(\\s*${PRICE}\\s*\\)`, 'g');
+const PRICE_AFTER_NOTE_RE = new RegExp(`\\s*[,;]\\s*${PRICE}\\s*\\)`, 'g');
+
+/** Take the cost off a line: "onion (diced, $0.95)" → "onion (diced)". */
+function dropPrices(line: string): string {
+  return line.replace(PRICE_ONLY_RE, '').replace(PRICE_AFTER_NOTE_RE, ')').trim();
+}
+
+export function parseIngredientLine(rawLine: string): IngredientLine {
+  const line = dropPrices(rawLine);
+  let s = tidyAmount(line);
   let quantity: number | null = null;
 
   // 1a. Unicode fraction characters, optionally preceded by a whole number (e.g. "1½", "½")
@@ -122,7 +135,7 @@ export function parseIngredientLine(line: string): IngredientLine {
   }
 
   // No unit matched — return stripped string if we found a quantity, otherwise the original line
-  return { ingredientName: quantity !== null ? s.trim() : line.trim(), quantity, unit: null };
+  return { ingredientName: quantity !== null ? s.trim() : line, quantity, unit: null };
 }
 
 /**

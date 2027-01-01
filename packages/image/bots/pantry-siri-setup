@@ -1,0 +1,13 @@
+#!/bin/bash
+# pantry-siri-setup — share the Siri relays with your own Tailscale devices, over HTTPS.
+# The relays have no password, so they are never opened to the home network or the internet.
+set -euo pipefail
+[ "$(id -u)" -eq 0 ] || { echo "Run it with sudo: sudo pantry-siri-setup" >&2; exit 1; }
+tailscale status >/dev/null 2>&1 || { echo "Connect this Pi to Tailscale first." >&2; exit 1; }
+NAME="$(tailscale status --json | /usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')"
+for pair in pantry:3004 homebox:3005; do
+  bot="${pair%:*}"; port="${pair#*:}"
+  systemctl is-active --quiet "$bot-siri.service" || { echo "$bot: not running, so not shared. Run: sudo pantry-bot-setup $bot"; continue; }
+  tailscale serve --bg --https="$port" "http://127.0.0.1:$port" >/dev/null
+  echo "$bot: use this address in the Siri shortcut: https://$NAME:$port"
+done

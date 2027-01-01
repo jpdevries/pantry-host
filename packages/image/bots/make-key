@@ -1,0 +1,11 @@
+#!/bin/sh
+# make-key FILE NAME — write NAME=<random> to FILE, unless it already has one.
+set -eu
+FILE="$1"; NAME="$2"
+if ! grep -qE "^$NAME=[0-9a-f]{64}\$" "$FILE" 2>/dev/null; then
+  umask 077
+  mkdir -p "$(dirname "$FILE")"
+  printf '%s=%s\n' "$NAME" "$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')" > "$FILE.new"
+  sync "$FILE.new"
+  mv -f "$FILE.new" "$FILE"
+fi

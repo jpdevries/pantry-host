@@ -1,0 +1,36 @@
+[Unit]
+Description=Pantry Host MCP server (lets the Telegram bot use Pantry Host)
+Documentation=https://github.com/jpdevries/pantry-host/blob/main/packages/image/README.md
+After=network.target pantry-server.service
+Wants=pantry-server.service
+
+[Service]
+User=pantry-mcp
+Group=pantry-mcp
+# As root (+): make the key this server and the bot share, once per card.
+ExecStartPre=+/usr/local/lib/pantry-bots/make-key /etc/pantry-bots/pantry-mcp-key.env MCP_API_KEY
+EnvironmentFile=-/etc/pantry-bots/pantry-mcp-key.env
+Environment=NODE_ENV=production
+Environment=GRAPHQL_URL=http://127.0.0.1/graphql
+Environment=APP_URL=http://127.0.0.1
+Environment=MCP_HOST=127.0.0.1
+Environment=MCP_PORT=5001
+# Never start without a key: the server would then answer anyone.
+ExecStart=/bin/sh -c '[ -n "$MCP_API_KEY" ] && exec /usr/local/lib/node/bin/node /usr/local/lib/pantry-mcp/pantry-mcp.mjs --http'
+Restart=always
+RestartSec=5s
+
+# If memory runs short, lose this before the apps.
+MemoryMax=400M
+OOMScoreAdjust=600
+Nice=10
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+
+[Install]
+WantedBy=multi-user.target

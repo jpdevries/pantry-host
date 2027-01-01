@@ -100,7 +100,7 @@ docker load < pantry-host-arm64.tar.gz
 docker compose up -d
 ```
 
-**Smaller or 32-bit Pis (Pi Zero W, Pi 1–3 in 32-bit mode):** The Docker image is ARM64-only — the Rex runtime ships no 32-bit Linux binary. For those boards, use the native Rust backend instead: a single ~3 MB binary with the app and SQLite baked in, plus a flashable first-boot image. See [`packages/server`](packages/server/README.md).
+**Smaller or 32-bit Pis (Pi Zero W, Pi 1–3 in 32-bit mode):** The Docker image is ARM64-only — the Rex runtime ships no 32-bit Linux binary. For those boards, use the native Rust backend instead: a single ~14 MB binary with the app and SQLite baked in, plus a flashable first-boot image. See [`packages/server`](packages/server/README.md).
 
 **Save disk space:** Disable image variant generation to keep only the original upload (no WebP/JPEG/grayscale variants):
 

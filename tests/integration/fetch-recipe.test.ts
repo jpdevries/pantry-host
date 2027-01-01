@@ -35,7 +35,7 @@ describe('POST /fetch-recipe', () => {
     assert.match(data.instructions, /Saute the onion/);
   });
 
-  it('reads LD-JSON wrapped in a list, units with periods, and the source URL', async () => {
+  it('reads LD-JSON wrapped in a list, units with periods, prices, and the source URL', async () => {
     const { url, mockUrl } = harness();
     const pageUrl = `${mockUrl}/list-ldjson.html`;
     const r = await fetch(`${url}/fetch-recipe`, {
@@ -59,6 +59,8 @@ describe('POST /fetch-recipe', () => {
       { ingredientName: 'dried cranberries', quantity: 0.75, unit: 'cup' },
       { ingredientName: 'cheddar', quantity: 500, unit: 'g' },
       { ingredientName: 'plain flour', quantity: 225, unit: 'g' },
+      { ingredientName: 'onion (diced)', quantity: 1, unit: null },
+      { ingredientName: 'olive oil', quantity: 1, unit: 'tbsp' },
     ]);
     assert.deepEqual(data.tags, ['American', 'Christmas', 'snack', 'Appetizer', 'Party food']);
   });

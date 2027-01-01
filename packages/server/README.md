@@ -30,7 +30,7 @@ server talk to — *plus* the side endpoints that live on the same port
 - **rusqlite 0.31 + r2d2** — SQLite via the bundled C library; small pool
 - **tokio** — async runtime, signal handling
 
-Release binary ships at ~3 MB stripped (`opt-level = "z"`, LTO, panic=abort).
+Release binary ships at ~14 MB stripped, web app included (`opt-level = "z"`, LTO, panic=abort).
 Targets Pi 3-class devices comfortably.
 
 ## Run it

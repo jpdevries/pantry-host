@@ -161,7 +161,7 @@ Exports used by all packages:
 | `@pantry-host/shared/owner-request` | `isOwnerRequest(headers)` — the server-side owner gate (loopback host or `x-forwarded-proto: https`), shared by `/api/settings-read`, `/api/settings-write` and the `/settings` page's `getServerSideProps`. |
 | `@pantry-host/shared/compare-text` | `compareText(a, b)` — case-insensitive, ICU-free string order. Use instead of `localeCompare` in any sort that runs during SSR (gotcha #16). |
 | `@pantry-host/shared/recipe-jsonld` | `findRecipeNode(data)` — the schema.org Recipe in a parsed JSON-LD block, whether the block is the recipe, an `@graph`, or a list (Hearst sites). `recipeTags(data, decode?)` — its keywords and categories, split, without repeats or "label: value" page labels. Used by both of the app's URL importers; `packages/server/src/scrape.rs` and `packages/feed/src/server.ts` carry their own copies, so change all three together. |
-| `@pantry-host/shared/ingredient-line` | `parseIngredientLine(line)` — "8 oz. cream cheese" → name, quantity, unit; ported to `packages/server/src/ingredient_parse.rs`, so change both. `splitIngredientAmounts(ingredients)` runs it over the lines that arrived whole, for the web tier's URL imports (the feed service returns lines unsplit). Not the `parseIngredientLine` in `wikibooks.ts`, which takes any word after the number as the unit. |
+| `@pantry-host/shared/ingredient-line` | `parseIngredientLine(line)` — "8 oz. cream cheese" → name, quantity, unit; drops a bracketed price ("onion (diced, $0.95)", as Budget Bytes prints them); ported to `packages/server/src/ingredient_parse.rs`, so change both. `splitIngredientAmounts(ingredients)` runs it over the lines that arrived whole, for the web tier's URL imports (the feed service returns lines unsplit). Not the `parseIngredientLine` in `wikibooks.ts`, which takes any word after the number as the unit. |
 | `@pantry-host/shared/export-book` | `buildBook(input)` — a kitchen as pandoc Markdown + YAML metadata + CSS (menus by course, recipes A–Z, tag index), for the publish-kitchen skill. `BOOK_QUERY` fetches what it needs; ingredient and step formatting are shared with `export-recipe`. Pure, no I/O. |
 | `@pantry-host/shared/publish-book` | **Node only.** `publishKitchenBook(slug, opts)` fetches a kitchen, downloads and normalizes photos, draws the cover and runs pandoc; `checkBookTools`, `listBookKitchens`, and the Drive for desktop helpers `resolveDriveFolder` / `copyToDrive`. Used by `packages/app/scripts/publish-book.ts` and the MCP `publish_kitchen_book` tool. |
 
@@ -292,7 +292,7 @@ packages/mcp/
 
 ## packages/server — Rust GraphQL backend
 
-IoT-targeted Rust rewrite of `packages/app/graphql-server.ts`. Drop-in replacement for the GraphQL endpoint that the React app, web PWA, and MCP server talk to. ~3 MB stripped release binary, built for Pi 3-class devices.
+IoT-targeted Rust rewrite of `packages/app/graphql-server.ts`. Drop-in replacement for the GraphQL endpoint that the React app, web PWA, and MCP server talk to. ~14 MB stripped release binary with the web app embedded, built for Pi 3-class devices.
 
 ### Stack
 - **axum 0.8** + **async-graphql 7** — HTTP + GraphQL execution

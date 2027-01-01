@@ -23,15 +23,15 @@ export function Docker() {
       <h2 className="text-3xl sm:text-4xl font-bold text-center mb-4">
         One command to&nbsp;self&#8209;host
       </h2>
-      <p className="text-center text-[var(--color-text-secondary)] text-sm sm:text-base max-w-2xl mx-auto mb-10 leading-relaxed">
+      <p className="text-center text-[var(--color-text-secondary)] text-sm sm:text-base max-w-2xl mx-auto mb-12 leading-relaxed">
         Clone the repo, run <code className="font-mono text-[var(--color-text-primary)]">docker compose up</code>,
         and open <code className="font-mono text-[var(--color-text-primary)]">localhost:3000</code>.
         The app and API start together with an embedded SQLite&nbsp;database &mdash; nothing
         else to install or manage. Data persists in a Docker&nbsp;volume.
       </p>
-      <div className="max-w-xl mx-auto rounded-xl border border-[var(--color-border-card)] bg-[var(--color-bg-card)] p-5 font-mono text-sm leading-relaxed">
+      <div className="max-w-xl mx-auto rounded-xl border border-[var(--color-border-card)] bg-[var(--color-bg-card)] p-5 font-mono text-sm leading-relaxed wrap-anywhere">
         <p className="text-[var(--color-text-secondary)]">
-          <span className="select-none opacity-50">$ </span>git clone https://github.com/jpdevries/pantry-host.git
+          <span className="select-none opacity-50">$ </span>git clone https://github.com/<wbr />jpdevries/<wbr />pantry-host.git
         </p>
         <p className="text-[var(--color-text-secondary)]">
           <span className="select-none opacity-50">$ </span>cd pantry-host
@@ -60,19 +60,19 @@ export function RaspberryPi() {
       <h2 className="text-3xl sm:text-4xl font-bold text-center mb-4">
         No Worries with a Pi&nbsp;Zero&nbsp;W
       </h2>
-      <p className="text-center text-[var(--color-text-secondary)] text-sm sm:text-base max-w-2xl mx-auto mb-10 leading-relaxed">
+      <p className="text-center text-[var(--color-text-secondary)] text-sm sm:text-base max-w-2xl mx-auto mb-12 leading-relaxed">
         Most self&#8209;hosted apps require Docker, a separate database, and a Node&nbsp;runtime
-        humming in the background. Pantry&nbsp;Host&rsquo;s backend is a single ~3&nbsp;MB Rust
+        humming in the background. Pantry&nbsp;Host&rsquo;s backend is a single ~14&nbsp;MB Rust
         binary with the app and an embedded SQLite database baked&nbsp;in &mdash; no Docker,
         no database server, no&nbsp;Node.<br />Pantry Host runs happily on a humble little board
-        that costs less than a bag of groceries, like the $15 Pi&nbsp;Zero&nbsp;W.
+        that costs less than a bag of groceries, like the affordable Pi&nbsp;Zero&nbsp;W.
       </p>
       <div className="grid sm:grid-cols-3 gap-6">
         <div className="rounded-xl border border-[var(--color-border-card)] bg-[var(--color-bg-card)] p-5">
           <h3 className="text-lg font-bold mb-2">Tiny footprint</h3>
           <p className="text-sm text-[var(--color-text-secondary)] leading-relaxed">
-            No Docker daemon, no database process, no Node. Just a few megabytes of
-            binary and a SQLite&nbsp;file. It runs where a heavier stack won&rsquo;t even&nbsp;boot;
+            No Docker daemon, no database process, no Node. Just one
+            small binary and a SQLite&nbsp;file. It runs where a heavier stack won&rsquo;t even&nbsp;boot;
             switch off image processing to stay lighter&nbsp;still.
           </p>
         </div>
@@ -87,9 +87,9 @@ export function RaspberryPi() {
         <div className="rounded-xl border border-[var(--color-border-card)] bg-[var(--color-bg-card)] p-5">
           <h3 className="text-lg font-bold mb-2">Flash &amp; boot</h3>
           <p className="text-sm text-[var(--color-text-secondary)] leading-relaxed">
-            We ship a prebuilt image for the Pi&nbsp;Zero&nbsp;W: write it to an SD&nbsp;card,
+            Build an SD&nbsp;card image for the Pi&nbsp;Zero&nbsp;W with <a href="https://github.com/jpdevries/pantry-host/tree/main/packages/image#readme" className="underline hover:text-[var(--color-text-primary)]" target="_blank" rel="noopener noreferrer">our image build&nbsp;script</a>, write it to a&nbsp;card,
             power on, and a first&#8209;boot wizard gets you online in about two&nbsp;minutes.<br />
-            Other boards build their own from source for&nbsp;now.
+            A 64&#8209;bit Pi&nbsp;4 or 5 can use&nbsp;Docker.
           </p>
         </div>
       </div>

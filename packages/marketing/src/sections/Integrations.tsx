@@ -74,7 +74,7 @@ export default function Integrations() {
               <cap.icon size={24} weight="light" />
             </div>
             <h3
-              className="text-xl font-bold mb-2"
+              className="text-lg font-bold mb-2"
             >
               {cap.title}
             </h3>
@@ -141,11 +141,11 @@ export default function Integrations() {
         </div>
       </div>
       {/* Logos from @lobehub/icons-static-svg (MIT) — rendered monochrome via fill="currentColor" */}
-      <div className="flex flex-wrap justify-center items-center gap-x-8 gap-y-4 text-[var(--color-text-secondary)] mb-6 opacity-60">
+      <div className="flex flex-wrap justify-center items-center gap-x-8 gap-y-4 text-[var(--color-text-secondary)] mb-6">
         {clients.map((c) => (
           <div key={c.name} className="flex items-center gap-1.5" title={c.name}>
             {c.paths ? (
-              <svg fill="currentColor" viewBox={c.viewBox ?? '0 0 24 24'} width={18} height={18} aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+              <svg fill="currentColor" viewBox={c.viewBox ?? '0 0 24 24'} width={18} height={18} className="opacity-60" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
                 {c.paths.map((d, i) => <path key={i} d={d} fillRule="evenodd" clipRule="evenodd" />)}
               </svg>
             ) : null}

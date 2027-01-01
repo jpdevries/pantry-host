@@ -65,7 +65,7 @@ export default function Nav() {
   }, []);
 
   return (
-    <header className="relative flex flex-col min-h-[100svh] sm:min-h-0 px-6 py-8" style={{ backgroundColor: 'var(--color-bg-nav)', color: 'var(--color-text-primary)' }}>
+    <header className="shell-frame relative flex flex-col min-h-[100svh] sm:min-h-0 py-8" style={{ backgroundColor: 'var(--color-bg-nav)', color: 'var(--color-text-primary)' }}>
       {/* Site identity */}
       <div className="flex items-center justify-between">
         {/* Only a known '/' renders plain text. currentPath is '' until mount
@@ -88,7 +88,7 @@ export default function Nav() {
       {/* Desktop/phablet nav — stacks below branding at sm, inline at lg */}
       <nav
         aria-label="Main navigation"
-        className="hidden sm:block mt-3 lg:mt-0 lg:absolute lg:right-6 lg:top-1/2 lg:-translate-y-1/2"
+        className="shell-frame-end hidden sm:block mt-3 lg:mt-0 lg:absolute lg:top-1/2 lg:-translate-y-1/2"
       >
         <ul className="flex flex-wrap gap-x-8 gap-y-2 sm:justify-end lg:justify-start" role="list">
           {links.map(({ href, label }) => {

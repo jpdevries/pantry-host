@@ -71,7 +71,7 @@ export default function CookwareDetailPage({ id, initialData }: Props) {
     <>
       <Head><title>{`${item ? `${item.name} — Cookware` : 'Cookware'} — Pantry Host`}</title></Head>
 
-      <main id="stage" className="max-sm:min-h-screen px-4 py-10 md:px-8 max-w-4xl mx-auto">
+      <main id="stage" className="max-sm:min-h-screen px-4 py-10 md:px-8 max-w-5xl mx-auto">
         {/* Action bar */}
         <div className="flex items-center justify-between gap-3 pb-4 mb-6 border-b" style={{ borderColor: 'var(--color-border-card)' }}>
           <a href={`${cookwareBase}#stage`} className="text-sm text-[var(--color-text-secondary)] hover:text-accent transition-colors">

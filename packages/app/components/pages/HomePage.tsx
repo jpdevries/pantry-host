@@ -5,7 +5,7 @@ import GenerateButton from '@/components/GenerateButton';
 import RecipeCard from '@/components/RecipeCard';
 import WelcomeBanner from '@/components/WelcomeBanner';
 import { getDailyQuote } from '@pantry-host/shared/dailyQuote';
-import { Carrot, BookOpen, Coffee, Package, Leaf, Tag, Wine, ForkKnife, CookingPot, Flask, Heart } from '@phosphor-icons/react';
+import { Carrot, BookOpen, Coffee, Package, Leaf, Tag, Wine, ForkKnife, CookingPot, Flask, Heart, ListChecks } from '@phosphor-icons/react';
 import { isTrustedNetwork } from '@/lib/isTrustedNetwork';
 import { useKitchen } from '@/lib/kitchen-context';
 import { readFavorites } from '@pantry-host/shared/favorites';
@@ -114,7 +114,7 @@ export default function HomePage({ initialData }: { initialData?: HomeData }) {
         <meta name="twitter:card" content="summary" />
       </Head>
 
-      <main id="stage" className="min-h-screen px-4 py-10 md:px-8 max-w-4xl mx-auto">
+      <main id="stage" className="min-h-screen px-4 py-10 md:px-8 max-w-5xl mx-auto">
         <WelcomeBanner />
 
         {/* Quote (desktop only — mobile shows in nav) */}
@@ -137,7 +137,7 @@ export default function HomePage({ initialData }: { initialData?: HomeData }) {
 
         {/* Kitchens */}
         {kitchens.length > 0 && (
-          <section aria-labelledby="kitchens-heading" className="mb-10">
+          <section aria-labelledby="kitchens-heading" className="mb-12">
             <div className="flex items-center justify-between mb-3">
               <h2 id="kitchens-heading" className="text-sm font-semibold uppercase tracking-widest text-[var(--color-text-secondary)]">Kitchens</h2>
               <a href="/kitchens#stage" className="text-sm font-semibold text-accent hover:underline">
@@ -176,7 +176,7 @@ export default function HomePage({ initialData }: { initialData?: HomeData }) {
           <StatCard label="Ingredients" value={ingredientCount} href={`${base}/ingredients#stage`} icon={<Carrot size={20} aria-hidden />} />
           <StatCard label="Recipes" value={data?.recipes.length ?? 0} href={`${base}/recipes#stage`} icon={<BookOpen size={20} aria-hidden />} />
           {showReview && (
-            <StatCard label="Needs review" value={reviewCount} href={`${base}/ingredients/review#stage`} icon={<Carrot size={20} aria-hidden />} />
+            <StatCard label="Needs review" value={reviewCount} href={`${base}/ingredients/review#stage`} icon={<ListChecks size={20} aria-hidden />} />
           )}
           {categoryCounts.slice(0, showReview ? 1 : 2).map((c) => (
             <StatCard key={c.category} label={categoryLabel(c.category)} value={c.count} href={`${base}/ingredients#cat-${c.category}`} icon={categoryIcon(c.category)} />
@@ -187,7 +187,7 @@ export default function HomePage({ initialData }: { initialData?: HomeData }) {
             keyboard user without this skip link has to tab through every
             piece of cookware before reaching the AI generator below. */}
         {isSecure && cookwareList.length > 0 && (
-          <section aria-label="Available cookware" className="mb-10 relative">
+          <section aria-label="Available cookware" className="mb-12 relative">
             {cookwareList.length >= 3 && (
               <a
                 href="#ai-heading"
@@ -312,8 +312,8 @@ export default function HomePage({ initialData }: { initialData?: HomeData }) {
         )}
 
         {/* What's Cooking? */}
-        <section className="mt-12">
-          <h2 id="whats-cooking" className="text-2xl font-bold mb-4">What&rsquo;s Cooking?</h2>
+        <section>
+          <h2 id="whats-cooking" className="text-xl font-bold mb-4">What&rsquo;s Cooking?</h2>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <a href={`${base}/recipes/feeds/bluesky#stage`} className="card rounded-xl p-5 flex items-center gap-4 hover:border-accent transition-colors">
               <svg fill="currentColor" viewBox="0 0 600 530" width={28} height={24} aria-hidden="true" className="shrink-0 opacity-60">
@@ -337,7 +337,7 @@ export default function HomePage({ initialData }: { initialData?: HomeData }) {
             </a>
           </div>
 
-          <h3 className="text-xl font-bold mb-4 mt-8">Community Sources</h3>
+          <h3 className="text-lg font-bold mb-4 mt-8">Community Sources</h3>
           <p className="text-sm text-[var(--color-text-secondary)] mb-4 max-w-prose pretty">
             Import from recipe communities directly inside the app via <a href={`${base}/recipes/import#stage`} className="underline hover:text-accent">Recipes &rarr; Import</a>.
           </p>
@@ -371,7 +371,7 @@ function StatCard({ label, value, href, icon }: { label: string; value: number; 
   return (
     <a href={href} className="card block pt-3 pb-5 px-5 hover:text-accent transition-colors text-center">
       {icon && <div className="text-[var(--color-text-secondary)] flex justify-center mb-2">{icon}</div>}
-      <div className="text-3xl font-bold tabular-nums">{value}</div>
+      <div className="text-4xl font-bold tabular-nums">{value}</div>
       <div className="text-sm text-[var(--color-text-secondary)] mt-1">{label}</div>
     </a>
   );

@@ -27,7 +27,7 @@ export default function EReader() {
       <h2 className="text-3xl sm:text-4xl font-bold text-center mb-4">
         From e&#8209;reader to e&#8209;feader
       </h2>
-      <p className="text-center text-[var(--color-text-secondary)] text-sm sm:text-base max-w-2xl mx-auto mb-10 leading-relaxed">
+      <p className="text-center text-[var(--color-text-secondary)] text-sm sm:text-base max-w-2xl mx-auto mb-12 leading-relaxed">
         Prop a Kindle on the counter and cook from your self&#8209;hosted Pantry&nbsp;Host.
         Recipes, menus, your pantry, and the
         grocery&nbsp;list are all there, styled for the screen, and the controls work too, right

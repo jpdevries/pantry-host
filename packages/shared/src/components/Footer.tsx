@@ -343,8 +343,8 @@ export default function Footer() {
   }
 
   return (
-    <footer rel="contentinfo" className="pt-10 pb-8 px-4 sm:px-6 text-xs text-zinc-500 dark:text-zinc-400">
-      <div className="max-w-5xl mx-auto border-t pt-10" style={{ borderColor: 'var(--color-accent-subtle)' }}>
+    <footer rel="contentinfo" className="shell-frame pt-10 pb-8 text-xs text-zinc-500 dark:text-zinc-400">
+      <div className="border-t pt-10" style={{ borderColor: 'var(--color-accent-subtle)' }}>
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-8 mb-8 print-break-after">
           <div>
             <h3 className="font-semibold text-secondary uppercase tracking-wider mb-3">Volume</h3>

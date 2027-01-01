@@ -6,6 +6,7 @@ use crate::graphql::sql_helpers::{
     json_str_list, normalize_product_meta, resolve_kitchen_id,
 };
 use crate::models::{parse_json_strings, IngredientRow};
+use crate::name_search::name_search_globs;
 use crate::units::{convert, normalize_unit};
 
 #[derive(SimpleObject, Clone)]
@@ -236,7 +237,7 @@ pub struct IngredientQuery;
 #[Object]
 impl IngredientQuery {
     /// List pantry ingredients, optionally filtered by name (substring,
-    /// case-insensitive), tags (must contain all), and kitchen.
+    /// case-insensitive, singular or plural), tags (must contain all), and kitchen.
     async fn ingredients(
         &self,
         ctx: &Context<'_>,
@@ -257,10 +258,15 @@ impl IngredientQuery {
             );
             let mut p: Vec<Value> = vec![Value::Text(kitchen_id)];
             if has_name {
-                sql.push_str(" AND name LIKE ?");
-                sql.push_str(&(p.len() + 1).to_string());
-                sql.push_str(" COLLATE NOCASE");
-                p.push(Value::Text(format!("%{}%", name.as_ref().unwrap())));
+                let name = name.as_deref().unwrap_or_default();
+                let idx = p.len() + 1;
+                // Singular and plural forms match each other; see name_search.rs.
+                sql.push_str(&format!(
+                    " AND (name LIKE ?{idx} COLLATE NOCASE OR EXISTS (SELECT 1 FROM json_each(?{}) AS g WHERE ' ' || lower(name) || ' ' GLOB g.value))",
+                    idx + 1,
+                ));
+                p.push(Value::Text(format!("%{name}%")));
+                p.push(Value::Text(serde_json::to_string(&name_search_globs(name)).unwrap()));
             }
             if has_tags {
                 // serialize as a JSON array, then use json_each in subquery

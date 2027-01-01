@@ -89,6 +89,7 @@
     "./sql/migrations": "./src/sql/migrations.ts",
     "./page-data": "./src/page-data.ts",
     "./compare-text": "./src/compare-text.ts",
+    "./name-search": "./src/name-search.ts",
     "./ingredient-line": "./src/ingredient-line.ts",
     "./recipe-jsonld": "./src/recipe-jsonld.ts",
     "./theme-init": "./src/theme-init.ts",

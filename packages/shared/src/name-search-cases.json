@@ -1,0 +1,23 @@
+[
+  { "query": "berry", "finds": ["Strawberries", "Fresh Red Raspberries", "Dried Cranberries", "Remedy Organic Berry"], "skips": ["Grapes"] },
+  { "query": "berries", "finds": ["Blueberries", "Blackberry Vanilla Soda"], "skips": ["Grapes"] },
+  { "query": "RASPBERRY", "finds": ["Raspberries", "Raspberry Jam"], "skips": ["Strawberries"] },
+  { "query": "peas", "finds": ["Peas", "Split Pea Soup", "Pea, dried"], "skips": ["Peanut Butter", "Pears", "Peaches"] },
+  { "query": "nuts", "finds": ["Mixed Nuts", "Peanuts", "Nut Mix"], "skips": ["Coconut Milk", "Nutmeg"] },
+  { "query": "oats", "finds": ["Rolled Oats", "Oat Flour"], "skips": ["Goat Cheese"] },
+  { "query": "eggs", "finds": ["Eggs", "Egg"], "skips": ["Eggplant"] },
+  { "query": "onion", "finds": ["Pickled Onions", "Red Onion"], "skips": ["Garlic"] },
+  { "query": "tomatoes", "finds": ["Tomato", "Cherry Tomatoes"], "skips": ["Potato"] },
+  { "query": "radishes", "finds": ["Radish"], "skips": ["Horseradish"] },
+  { "query": "limes", "finds": ["Lime"], "skips": ["Slim Jim"] },
+  { "query": "bay leaf", "finds": ["Bay Leaves", "Bay Leaf"], "skips": ["Cleaver"] },
+  { "query": "bay leaves", "finds": ["Dried Bay Leaf"], "skips": ["Gold Leaf"] },
+  { "query": "cookies", "finds": ["Oat Cookie"], "skips": ["Cook Spray"] },
+  { "query": "fries", "finds": ["Stir-Fry Sauce", "French Fries"], "skips": ["Fresh Dill"] },
+  { "query": "green beans", "finds": ["Green Bean (frozen)"], "skips": ["Green Onion", "Black Beans"] },
+  { "query": "jalapeño peppers", "finds": ["Jalapeño Pepper"], "skips": ["Bell Pepper"] },
+  { "query": " berries ", "finds": ["Blackberry"], "skips": ["Grapes"] },
+  { "query": "turkey", "finds": ["Ground Turkey", "Turkeys"], "skips": ["Tofurky"] },
+  { "query": "*s", "finds": [], "skips": ["Eggs", "Grapes"] },
+  { "query": "[a-z]eggs", "finds": [], "skips": ["Eggs", "Egg"] }
+]

@@ -99,8 +99,8 @@ export default function AtProtocol() {
         <svg
           fill="currentColor"
           viewBox={BLUESKY_VIEWBOX}
-          width={40}
-          height={36}
+          width={36}
+          height={32}
           aria-hidden="true"
           xmlns="http://www.w3.org/2000/svg"
         >
@@ -125,7 +125,7 @@ export default function AtProtocol() {
               <div className="mb-3 opacity-60">
                 <tile.icon size={24} weight="light" />
               </div>
-              <h3 className="text-xl font-bold mb-2">{tile.title}</h3>
+              <h3 className="text-lg font-bold mb-2">{tile.title}</h3>
               <p className="text-sm text-[var(--color-text-secondary)] leading-relaxed pretty">
                 {tile.description}
               </p>

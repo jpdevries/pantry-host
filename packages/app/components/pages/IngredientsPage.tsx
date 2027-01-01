@@ -243,7 +243,7 @@ export default function IngredientsPage({ initialData }: { initialData?: Ingredi
         </nav>
       )}
 
-      <main id="stage" className="max-sm:min-h-screen px-4 py-10 md:px-8 max-w-4xl mx-auto">
+      <main id="stage" className="max-sm:min-h-screen px-4 py-10 md:px-8 max-w-5xl mx-auto">
         <div className="flex flex-wrap items-center justify-between gap-4 mb-8">
           <h1 className="text-4xl font-bold">What's in Your Pantry?</h1>
           <div className="flex gap-3 flex-wrap">

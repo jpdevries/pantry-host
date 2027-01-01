@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { reviewPantry } from '@pantry-host/shared/pantry-review';
 import { Link, useParams } from 'react-router-dom';
 import { gql } from '@/lib/gql';
-import { BookOpen, Wine, ForkKnife, CookingPot, Leaf, Flask, Heart } from '@phosphor-icons/react';
+import { BookOpen, Wine, ForkKnife, CookingPot, Leaf, Flask, Heart, Carrot, ListChecks } from '@phosphor-icons/react';
 import { readFavorites } from '@pantry-host/shared/favorites';
 import { getFileURL } from '@/lib/storage-opfs';
 
@@ -112,10 +112,10 @@ export default function HomePage() {
 
   const reviewCount = stats ? reviewPantry(stats.ingredients).flaggedIds.length : 0;
   const cards = [
-    { label: 'Recipes', count: stats?.recipes.length ?? 0, to: `${base}/recipes` },
-    { label: 'Ingredients', count: stats?.ingredients.length ?? 0, to: `${base}/ingredients` },
-    { label: 'Cookware', count: stats?.cookware.length ?? 0, to: `${base}/cookware` },
-    ...(reviewCount > 0 ? [{ label: 'Needs review', count: reviewCount, to: `${base}/ingredients/review` }] : []),
+    { label: 'Recipes', count: stats?.recipes.length ?? 0, to: `${base}/recipes`, icon: BookOpen },
+    { label: 'Ingredients', count: stats?.ingredients.length ?? 0, to: `${base}/ingredients`, icon: Carrot },
+    { label: 'Cookware', count: stats?.cookware.length ?? 0, to: `${base}/cookware`, icon: CookingPot },
+    ...(reviewCount > 0 ? [{ label: 'Needs review', count: reviewCount, to: `${base}/ingredients/review`, icon: ListChecks }] : []),
   ];
 
   // Favorites: intersect localStorage IDs with the actual recipe list
@@ -127,24 +127,28 @@ export default function HomePage() {
 
   return (
     <div>
-      <h1
-        className="text-3xl font-bold mb-8"
-      >
-        {kitchenName}
-      </h1>
+      <section aria-labelledby="hero-heading" className="mb-8">
+        <h1 id="hero-heading" className="text-4xl font-bold mb-3">
+          {kitchenName}
+        </h1>
+        <p className="text-lg text-[var(--color-text-secondary)] max-w-prose">
+          Manage your pantry, cookware, and recipes, and plan meals around what you have on hand.
+        </p>
+      </section>
 
-      <div className={`grid grid-cols-1 ${cards.length === 4 ? 'sm:grid-cols-2 md:grid-cols-4' : 'sm:grid-cols-3'} gap-4 mb-8`}>
-        {cards.map(({ label, count, to }) => (
+      <section aria-label="Pantry summary" className={`grid ${cards.length === 4 ? 'grid-cols-2 md:grid-cols-4' : 'grid-cols-1 sm:grid-cols-3'} gap-4 mb-8`}>
+        {cards.map(({ label, count, to, icon: Icon }) => (
           <Link
             key={to}
             to={`${to}#stage`}
-            className="rounded-xl border border-[var(--color-border-card)] bg-[var(--color-bg-card)] p-6 hover:underline transition-colors"
+            className="card block pt-3 pb-5 px-5 rounded-xl hover:text-[var(--color-accent)] transition-colors text-center"
           >
-            <p className="text-3xl font-bold">{stats ? count : '—'}</p>
-            <p className="text-sm text-[var(--color-text-secondary)] mt-1">{label}</p>
+            <div className="text-[var(--color-text-secondary)] flex justify-center mb-2"><Icon size={20} aria-hidden /></div>
+            <div className="text-4xl font-bold tabular-nums">{stats ? count : '—'}</div>
+            <div className="text-sm text-[var(--color-text-secondary)] mt-1">{label}</div>
           </Link>
         ))}
-      </div>
+      </section>
 
       {/* Favorites — read from localStorage.favorites, intersected with
           the current recipe list. Silent when empty. */}
@@ -209,7 +213,7 @@ export default function HomePage() {
         </section>
       )}
 
-      <h2 id="whats-cooking" className="text-3xl font-bold mb-4">What&rsquo;s Cooking?</h2>
+      <h2 id="whats-cooking" className="text-xl font-bold mb-4">What&rsquo;s Cooking?</h2>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-8">
         <Link to={`${base}/recipes/feeds/bluesky`} className="card rounded-xl p-5 flex items-center gap-4 hover:border-[var(--color-accent)] transition-colors">
           <svg fill="currentColor" viewBox="0 0 600 530" width={28} height={24} aria-hidden="true" className="shrink-0 opacity-60">
@@ -233,7 +237,7 @@ export default function HomePage() {
         </Link>
       </div>
 
-      <h3 className="text-xl font-bold mb-4">Community Sources</h3>
+      <h3 className="text-lg font-bold mb-4">Community Sources</h3>
       <p className="text-sm text-[var(--color-text-secondary)] mb-4 max-w-prose pretty">
         Import from recipe communities directly inside the app via <Link to={`${base}/recipes/import#stage`} className="underline hover:text-[var(--color-accent)]">Recipes &rarr; Import</Link>.
       </p>

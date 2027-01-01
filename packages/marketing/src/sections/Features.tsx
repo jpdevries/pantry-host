@@ -77,7 +77,7 @@ export default function Features() {
         </svg>
       </div>
       <h2
-        className="text-4xl sm:text-5xl font-bold text-center mb-12"
+        className="text-3xl sm:text-4xl font-bold text-center mb-12"
       >
         What Pantry Host&nbsp;does
       </h2>
@@ -91,7 +91,7 @@ export default function Features() {
               <f.icon size={24} weight="light" />
             </div>
             <h3
-              className="font-bold text-xl mb-2"
+              className="font-bold text-lg mb-2"
             >
               {f.title}
             </h3>

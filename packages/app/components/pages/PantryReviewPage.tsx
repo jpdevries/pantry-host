@@ -31,7 +31,7 @@ export default function PantryReviewPage() {
         <title>Pantry Review — Pantry Host</title>
         <meta name="description" content="Expired, expiring, stale, duplicate and out-of-stock pantry items, reconciled in bulk." />
       </Head>
-      <main id="stage" className="max-sm:min-h-screen px-4 py-10 md:px-8 max-w-4xl mx-auto">
+      <main id="stage" className="max-sm:min-h-screen px-4 py-10 md:px-8 max-w-5xl mx-auto">
         <PantryReview
           gql={gql}
           kitchenSlug={kitchen}

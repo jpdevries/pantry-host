@@ -5,11 +5,11 @@ import LazyVideo from '../components/LazyVideo';
 export default function DemoVideos() {
   return (
     <section id="demo" className="px-4 sm:px-6 py-16 sm:py-24 max-w-5xl mx-auto">
-      <div className="flex flex-col items-center mb-10">
+      <div className="flex flex-col items-center mb-12">
         <div className="opacity-60 mb-4">
           <ShoppingCart size={32} weight="light" />
         </div>
-        <h2 className="text-4xl sm:text-5xl font-bold text-center">
+        <h2 className="text-3xl sm:text-4xl font-bold text-center">
           See Pantry Host in&nbsp;action
         </h2>
       </div>

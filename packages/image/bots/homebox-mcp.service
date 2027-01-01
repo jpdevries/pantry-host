@@ -14,7 +14,8 @@ User=hermes-homebox
 Group=hermes-homebox
 # The tool that attaches a photo takes any path, so show it no other app's data.
 TemporaryFileSystem=/var/lib:ro
-BindReadOnlyPaths=/var/lib/hermes-homebox/.hermes/cache/images
+# Hermes hands the bot a copy of each photo from cache/documents, not the one in cache/images.
+BindReadOnlyPaths=/var/lib/hermes-homebox/.hermes/cache/images /var/lib/hermes-homebox/.hermes/cache/documents
 # /proc too: it holds this server's keys, and the bot's, which has the same account.
 InaccessiblePaths=/etc/pantry-bots /proc
 WorkingDirectory=/

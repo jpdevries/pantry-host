@@ -509,9 +509,9 @@ if [ -n "${BOTS_DIR:-}" ]; then
   install -d -m 0700 "$MOUNT_ROOT/etc/pantry-bots"
   if [[ " ${BOT_UNITS[*]} " == *" hermes-homebox "* ]]; then
     install -m 0644 "$BOTS_DIR/hermes-homebox.yaml" "$BOTS_DIR/hermes-homebox.soul.md" "$MOUNT_ROOT$BOTS_LIB_DIR/"
-    # homebox-mcp.service is given this folder, and can start before the bot does.
+    # homebox-mcp.service is given these cache folders, and can start before the bot does.
     chroot "$MOUNT_ROOT" /bin/bash -euc '
-      for d in "" /.hermes /.hermes/cache /.hermes/cache/images; do
+      for d in "" /.hermes /.hermes/cache /.hermes/cache/images /.hermes/cache/documents; do
         install -d -m 0700 -o hermes-homebox -g hermes-homebox "/var/lib/hermes-homebox$d"
       done
     '

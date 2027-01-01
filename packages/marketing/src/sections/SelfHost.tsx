@@ -29,9 +29,9 @@ export function Docker() {
         The app and API start together with an embedded SQLite&nbsp;database &mdash; nothing
         else to install or manage. Data persists in a Docker&nbsp;volume.
       </p>
-      <div className="max-w-xl mx-auto rounded-xl border border-[var(--color-border-card)] bg-[var(--color-bg-card)] p-5 font-mono text-sm leading-relaxed">
+      <div className="max-w-xl mx-auto rounded-xl border border-[var(--color-border-card)] bg-[var(--color-bg-card)] p-5 font-mono text-sm leading-relaxed wrap-anywhere">
         <p className="text-[var(--color-text-secondary)]">
-          <span className="select-none opacity-50">$ </span>git clone https://github.com/jpdevries/pantry-host.git
+          <span className="select-none opacity-50">$ </span>git clone https://github.com/<wbr />jpdevries/<wbr />pantry-host.git
         </p>
         <p className="text-[var(--color-text-secondary)]">
           <span className="select-none opacity-50">$ </span>cd pantry-host

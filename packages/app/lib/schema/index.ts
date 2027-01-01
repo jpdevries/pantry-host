@@ -439,7 +439,14 @@ builder.queryField('recipes', (t) =>
     resolve: async (_, { title, tags, cookware, queued, kitchenSlug }) => {
       const kitchenId = await resolveKitchenId(kitchenSlug);
       if (title) {
-        return sql`SELECT * FROM recipes WHERE kitchen_id = ${kitchenId} AND title LIKE ${'%' + title + '%'} COLLATE NOCASE ORDER BY created_at DESC`;
+        // Singular and plural forms match each other; see name-search.ts.
+        return sql`
+          SELECT * FROM recipes
+          WHERE kitchen_id = ${kitchenId}
+            AND (title LIKE ${'%' + title + '%'} COLLATE NOCASE
+              OR EXISTS (SELECT 1 FROM json_each(${JSON.stringify(nameSearchGlobs(title))}) AS g WHERE ' ' || lower(title) || ' ' GLOB g.value))
+          ORDER BY created_at DESC
+        `;
       }
       // Tag overlap (PG `tags && ARRAY[...]`) → EXISTS over json_each + IN (...)
       if (tags?.length && cookware?.length) {

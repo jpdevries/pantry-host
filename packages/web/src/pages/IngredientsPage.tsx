@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo } from 'react';
 import { Link, useParams } from 'react-router-dom';
+import { nameMatcher } from '@pantry-host/shared/name-search';
 import { reviewPantry, REVIEW_SIGNAL_LABELS, type ReviewSignal } from '@pantry-host/shared/pantry-review';
 import { gql } from '@/lib/gql';
 import { HIDDEN_TAGS, ALL_CATEGORIES, CATEGORY_GROUPS } from '@pantry-host/shared/constants';
@@ -135,11 +136,13 @@ export default function IngredientsPage() {
       });
     }
     if (!filter.trim()) return list;
-    const q = filter.toLowerCase().replace(/^#/, '');
+    const q = filter.trim().replace(/^#/, '');
+    // Singular and plural forms match each other; see shared/name-search.
+    const matches = nameMatcher(q);
     return list.filter((i) =>
-      i.name.toLowerCase().includes(q) ||
-      i.category?.toLowerCase().includes(q) ||
-      i.tags.some((t) => t.toLowerCase().includes(q)) ||
+      matches(i.name) ||
+      (i.category && matches(i.category)) ||
+      i.tags.some(matches) ||
       // Barcode match: lets users jump to a row by typing the printed
       // UPC/EAN digits (or a prefix). Barcodes are digit-only so case
       // is irrelevant; the raw stored value is what the user scanned.

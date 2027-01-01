@@ -3,6 +3,7 @@ import { useState, useEffect, useMemo } from 'react';
 import { gql } from '@/lib/gql';
 import RecipeCard from '@/components/RecipeCard';
 import { cacheSet, cacheGet } from '@pantry-host/shared/cache';
+import { nameMatcher } from '@pantry-host/shared/name-search';
 import { pickDaily } from '@pantry-host/shared/pickDaily';
 import { readFavorites } from '@pantry-host/shared/favorites';
 import { Heart } from '@phosphor-icons/react';
@@ -208,7 +209,9 @@ export default function RecipesIndexPage({ initialData, query }: Props) {
 
   // The filter chain: adult gate, favorites, search, tag pills, then
   // ingredients on hand (everything on hand first, then most of it).
-  const q = search.toLowerCase().trim();
+  const q = search.trim();
+  // Singular and plural forms match each other; see shared/name-search.
+  const matches = nameMatcher(q);
   let visible = ageVerified
     ? list
     : list.filter((r) => !r.tags.some((t) => ADULT_TAGS.includes(t.toLowerCase())));
@@ -217,10 +220,7 @@ export default function RecipesIndexPage({ initialData, query }: Props) {
     visible = visible.filter((r) => favSet.has(r.id));
   }
   const searched = q
-    ? visible.filter((r) =>
-        r.title.toLowerCase().includes(q) ||
-        r.tags.some((t) => t.toLowerCase().includes(q))
-      )
+    ? visible.filter((r) => matches(r.title) || r.tags.some(matches))
     : visible;
   const filtered = activeFilters.size === 0
     ? searched

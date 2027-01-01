@@ -11,6 +11,7 @@ use crate::graphql::sql_helpers::{
     auto_link_sub_recipe_ingredients, json_str_list, resolve_kitchen_id, unique_slug,
 };
 use crate::models::{parse_json_strings, CookwareRow, IngredientRow, RecipeIngredientRow, RecipeRow};
+use crate::name_search::name_search_globs;
 use crate::pantry_decrement::{plan_pantry_decrement, PantryChange, PantryRow, RecipeLine};
 
 /// Schedule the post-insert/update `{slug}.jpg` copy on a background blocking
@@ -284,14 +285,18 @@ impl RecipeQuery {
 
             if let Some(t) = &title {
                 if !t.is_empty() {
+                    // Singular and plural forms match each other; see name_search.rs.
                     let pattern = format!("%{}%", t);
+                    let globs = serde_json::to_string(&name_search_globs(t)).unwrap();
                     let mut stmt = conn.prepare(
                         "SELECT * FROM recipes
-                         WHERE kitchen_id = ?1 AND title LIKE ?2 COLLATE NOCASE
+                         WHERE kitchen_id = ?1
+                           AND (title LIKE ?2 COLLATE NOCASE
+                             OR EXISTS (SELECT 1 FROM json_each(?3) AS g WHERE ' ' || lower(title) || ' ' GLOB g.value))
                          ORDER BY created_at DESC",
                     )?;
                     let rows = stmt
-                        .query_map(params![kitchen_id, pattern], RecipeRow::from_row)?
+                        .query_map(params![kitchen_id, pattern, globs], RecipeRow::from_row)?
                         .collect::<rusqlite::Result<Vec<_>>>()?;
                     return Ok(rows.into_iter().map(Recipe::from).collect());
                 }

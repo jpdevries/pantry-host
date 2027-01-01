@@ -292,7 +292,7 @@ packages/mcp/
 
 ## packages/server — Rust GraphQL backend
 
-IoT-targeted Rust rewrite of `packages/app/graphql-server.ts`. Drop-in replacement for the GraphQL endpoint that the React app, web PWA, and MCP server talk to. ~3 MB stripped release binary, built for Pi 3-class devices.
+IoT-targeted Rust rewrite of `packages/app/graphql-server.ts`. Drop-in replacement for the GraphQL endpoint that the React app, web PWA, and MCP server talk to. ~14 MB stripped release binary with the web app embedded, built for Pi 3-class devices.
 
 ### Stack
 - **axum 0.8** + **async-graphql 7** — HTTP + GraphQL execution

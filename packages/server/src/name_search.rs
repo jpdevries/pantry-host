@@ -1,4 +1,4 @@
-//! Plural-tolerant pantry name search.
+//! Plural-tolerant search of pantry names and recipe titles.
 //!
 //! Port of `packages/shared/src/name-search.ts`, which explains the rules:
 //! change both. The cases in `name-search-cases.json` run against both.

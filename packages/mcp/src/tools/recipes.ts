@@ -26,7 +26,7 @@ export function registerRecipeTools(server: McpServer) {
     'search_recipes',
     'Search recipes. Filter by title, tags, required cookware, queued status, or allergens to exclude. The allergen filter mirrors the recipe-detail AllergensLine — it considers both `contains-*` recipe tags and pantry-side OFF metadata, recursing through sub-recipes.',
     {
-      title: z.string().optional().describe('Search by recipe title (partial match, case-insensitive)'),
+      title: z.string().optional().describe('Search by recipe title (partial match, case-insensitive, singular or plural)'),
       tags: z.array(z.string()).optional().describe('Filter by recipe tags (OR match). Examples: "dinner", "vegan", "bluesky" (AT Protocol imports)'),
       cookware: z.array(z.string()).optional().describe('Filter by required cookware (OR match)'),
       queued: z.boolean().optional().describe('Filter by queued status'),

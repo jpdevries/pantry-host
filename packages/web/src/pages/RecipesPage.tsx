@@ -4,6 +4,7 @@ import { gql } from '@/lib/gql';
 import { getFileURL } from '@/lib/storage-opfs';
 import { ShoppingCart, Heart } from '@phosphor-icons/react';
 import { HIDDEN_TAGS } from '@pantry-host/shared/constants';
+import { nameMatcher } from '@pantry-host/shared/name-search';
 import { readFavorites } from '@pantry-host/shared/favorites';
 import { recipeApiIdFromSourceUrl } from '@pantry-host/shared/recipe-api';
 import PixabayImage from '@pantry-host/shared/components/PixabayImage';
@@ -308,11 +309,9 @@ export default function RecipesPage() {
 
   const favoriteSet = useMemo(() => new Set(favoriteIds), [favoriteIds]);
   const favoriteFiltered = favoritesOnly ? recipes.filter((r) => favoriteSet.has(r.id)) : recipes;
-  const searched = favoriteFiltered.filter(
-    (r) =>
-      r.title.toLowerCase().includes(search.toLowerCase()) ||
-      r.tags.some((t) => t.toLowerCase().includes(search.toLowerCase())),
-  );
+  // Singular and plural forms match each other; see shared/name-search.
+  const matches = nameMatcher(search);
+  const searched = favoriteFiltered.filter((r) => matches(r.title) || r.tags.some(matches));
   const filtered = activeFilters.size === 0
     ? searched
     : searched.filter((r) => {

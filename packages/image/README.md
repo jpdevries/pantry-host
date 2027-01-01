@@ -3,10 +3,9 @@
 Builds a Raspberry Pi OS Lite image with `pantry-server`, Tailscale, and WiFi.
 `dd` the result onto a microSD card, plug it into a Pi Zero W, and power on.
 
-> **First-cut scope:** original Pi Zero W (ARMv6, 512 MB). Pi Zero 2 W /
-> Pi 3 / Pi 4 will follow once the binary is built for those targets and
-> `build.sh` learns a `--target` flag. The one exception is a Pi 3 image that
-> also runs [HomeBox](#homebox-optional-pi-3), using the same ARMv6 server.
+> **Scope:** the original Pi Zero W (ARMv6, 512 MB) is the default. A Pi 3
+> image that also runs [HomeBox](#homebox-optional) uses the same ARMv6 server.
+> `--target pi5` builds a 64-bit image for a [Pi 5](#raspberry-pi-5).
 >
 > **Two WiFi modes:** bake credentials into `.env.image` (gitignored) for a
 > fast direct-join, or leave them blank to ship a **first-boot captive portal**
@@ -95,7 +94,8 @@ stock Pi OS kernel instead.
 ### Flags
 
 ```
---skip-binary    Reuse packages/server/dist/pi/pantry-server-armv6 if present.
+--target T       zero-w (default) or pi5.
+--skip-binary    Reuse packages/server/dist/pi/pantry-server-<arch> if present.
 --skip-pi-os     Require the cached Pi OS image; never download.
 --force-pi-os    Re-download the Pi OS image even if a cached copy exists.
 --no-kernel      Ship the stock Pi OS kernel (skip the custom kernel + inject).
@@ -105,6 +105,8 @@ stock Pi OS kernel instead.
 --no-shrink      Skip the rootfs shrink; ship the full ~2.4 GB image.
 --with-homebox F Add HomeBox (F is the program homebox/build-homebox.sh makes).
                  Pi 2 or newer; implies --no-kernel.
+--with-bots F    Add the Telegram bots (F is the package bots/build-bots.sh makes).
+                 Needs --target pi5.
 ```
 
 ## Flash
@@ -296,16 +298,48 @@ binary still works there. To get the new one, reflash. Copy
 `uploads/`) and run
 `sudo chown -R pantry-server:pantry-server /var/lib/pantry-host`.
 
-## HomeBox (optional, Pi 3)
+## Raspberry Pi 5
+
+```bash
+cp packages/image/.env.image.example packages/image/.env.image.pi5
+# edit it: set a password or SSH key, and PI_OS_URL=""
+./packages/image/build.sh --target pi5 --env-file packages/image/.env.image.pi5
+```
+
+The result is `dist/pantry-host-pi5-….img.xz`. It differs from the Zero W image:
+
+- **64-bit throughout.** The Pi OS version is pinned in `build.sh`, together with
+  its checksum. It stays on Bookworm, which is what `customize.sh` is written for.
+- **Close to stock Pi OS.** The custom kernel, status LED and most of the
+  [boot-time tuning](#boot-time-tuning) are for the Zero W. A Pi 5 keeps its
+  stock kernel, initramfs, `config.txt`, display output and bootloader updates.
+- **2 GB of extra room** in the image. The Pi still grows it to the whole card on
+  first boot.
+- **Memory limits work.** `cgroup_enable=memory` goes on the kernel command line.
+  Without it, systemd ignores `MemoryMax=` on a Pi.
+
+**On a cable:** the WiFi setup hotspot doesn't open when a network cable gets the
+Pi online at boot, and it closes if you plug one in later. This applies to every
+board with an Ethernet port.
+
+Releases carry only the ARMv6 server so far, so a Pi 5 finds no automatic
+updates.
+
+## HomeBox (optional)
 
 `--with-homebox` adds [HomeBox](https://homebox.software), a home inventory app,
 beside Pantry Host. It's off by default, and an image built without it has
-nothing of it. A Zero W can't run it, because the build is for ARMv7.
+nothing of it. A Zero W can't run it, because the build is for ARMv7 (Pi 2 or
+newer) or, with `--arch arm64`, for a Pi 5.
 
 ```bash
 # Build HomeBox from a checkout of it (needs Go, Node and corepack)
 ./homebox/build-homebox.sh ~/src/homebox
 ./build.sh --with-homebox work/homebox/homebox-armv7   # → dist/pantry-host-homebox-pi3-….img.xz
+
+# The same for a Pi 5
+./homebox/build-homebox.sh --arch arm64 ~/src/homebox
+./build.sh --target pi5 --with-homebox work/homebox/homebox-arm64   # → dist/pantry-host-homebox-pi5-….img.xz
 ```
 
 HomeBox answers at `http://pantry.local:7745`. It runs as its own `homebox`
@@ -346,6 +380,60 @@ ssh -t pi@pantry.local 'sudo install -m 0755 homebox-new /usr/local/lib/homebox/
 
 **If it doesn't start:** `sudo journalctl -u homebox`. It logs only warnings and
 errors. If memory runs out, the kernel stops HomeBox before Pantry Host.
+
+## Telegram bots (optional, Pi 5)
+
+`--with-bots` adds a Telegram bot that answers questions about your pantry and
+recipes and makes changes when you ask. It's off by default.
+
+```bash
+./bots/build-bots.sh                                          # → work/bots/bots-arm64.tar
+./build.sh --target pi5 --with-bots work/bots/bots-arm64.tar
+```
+
+A second bot can look after HomeBox. Its MCP server, `homebox-mcp`, is in a private
+repo, so this needs a clone of it, and an image that has HomeBox:
+
+```bash
+./bots/build-bots.sh --homebox-mcp ~/src/homebox-mcp
+./build.sh --target pi5 --with-homebox work/homebox/homebox-arm64 --with-bots work/bots/bots-arm64.tar
+```
+
+Each bot stays off until you enter its keys on the Pi. The image contains none:
+
+```bash
+sudo pantry-bot-setup            # the Pantry bot
+sudo pantry-bot-setup homebox    # the HomeBox bot
+```
+
+It asks for a bot token from @BotFather, an Anthropic API key, and the Telegram
+user IDs that may use the bot. Everyone else gets no answer. Each bot needs its own
+token, and a token works on one machine at a time, so stop the bot anywhere else
+first. The HomeBox bot also needs a HomeBox API key, from your profile page there.
+
+| Service | Runs as | What it can reach |
+|---|---|---|
+| `hermes-pantry` ([Hermes](https://github.com/NousResearch/hermes-agent)) | `hermes-pantry` | Telegram, Anthropic, and `pantry-mcp` |
+| `pantry-mcp` (`packages/mcp`) | `pantry-mcp` | Pantry Host. Listens on 127.0.0.1:5001 |
+| `hermes-homebox` | `hermes-homebox` | Telegram, Anthropic, and `homebox-mcp` |
+| `homebox-mcp` | `hermes-homebox` | HomeBox, and the photos sent to the bot. Listens on 127.0.0.1:5002 |
+
+Both MCP servers ask for a key that each card makes for itself.
+
+**Siri:** a relay per bot (`pantry-siri` on 127.0.0.1:3004, `homebox-siri` on
+127.0.0.1:3005) lets a Siri shortcut ask it a question: `POST {"text": "…"}`,
+answered with `{"response": "…"}`. They start with the bots. The relays have no
+password, so only this Pi can reach them until `sudo pantry-siri-setup` shares them
+over HTTPS with your own Tailscale devices, and prints the address for each shortcut.
+
+What a bot may do is the list of tools in `bots/hermes-pantry.yaml` or
+`bots/hermes-homebox.yaml`. The Pantry bot has no tool that deletes recipes, menus,
+cookware or kitchens, and the HomeBox bot has none that deletes anything. The file is
+copied over the bot's own settings on every start, and the bot can't write to it. The
+keys are in `/etc/pantry-bots`, which only root can read.
+
+Logs: `sudo journalctl -u hermes-pantry -u pantry-mcp` (or `-u hermes-homebox -u
+homebox-mcp`). Nothing updates the bots automatically.
 
 ## What's baked into the image
 
@@ -564,7 +652,7 @@ a load-bearing symbol didn't land as built-in.
 ## Why ARMv6 and not Pi Zero 2 W?
 
 The Pi Zero W (BCM2835, ARMv6 + VFPv2) is the floor. If we can run on it,
-every newer Pi runs on it. Pi Zero 2 W / Pi 3 / Pi 4 will get their own
-build variants once we extend `build.sh` with a `--target` flag — the
-cross-compile infrastructure in `packages/server/scripts/build-pi.sh`
-already produces `armv7` and `arm64` binaries.
+every newer Pi runs on it. The Pi 5 has its own `--target`; other boards can get
+one the same way — the cross-compile infrastructure in
+`packages/server/scripts/build-pi.sh` already produces `armv7` and `arm64`
+binaries.

@@ -9,17 +9,23 @@
 #
 # Required env (set by build.sh):
 #   IMAGE_PATH         — path to the writable .img inside the container
-#   BINARY_PATH        — path to the cross-compiled pantry-server-armv6
-#   TAILSCALE_DEB_PATH — path to a downloaded tailscale_*_armhf.deb
+#   BINARY_PATH        — path to the cross-compiled pantry-server
+#   TAILSCALE_DEB_PATH — path to a downloaded tailscale .deb
 #   SERVER_DIR         — path to packages/server/ (for the systemd unit)
 #   WIFI_SSID, WIFI_PSK, WIFI_COUNTRY, HOSTNAME, USERNAME, USER_PASSWORD,
 #   SSH_AUTHORIZED_KEYS, TIMEZONE, KEYBOARD_LAYOUT
 # Optional env:
+#   TARGET             — zero-w (default) or pi5. The boot-time trimming below is
+#                        for the Zero W; a Pi 5 keeps most of stock Pi OS.
+#   GROW_MB            — enlarge the root filesystem by this much first
 #   BINARY_SHA256      — checksum the installed pantry-server must match
 #   SEED_WIFI_SSID, SEED_WIFI_PSK — a first network for the captive-portal image
 #   HOMEBOX_DIR        — HomeBox's homebox.service + homebox-start. When set,
 #                        HOMEBOX_BIN and HOMEBOX_SHA256 name the program and its
 #                        checksum. Unset leaves HomeBox out.
+#   BOTS_DIR           — the Telegram bot's units, settings and scripts. When set,
+#                        BOTS_TAR and BOTS_SHA256 name the package from
+#                        bots/build-bots.sh and its checksum.
 #   KERNEL_DIR         — staged custom-kernel dir (kernel-pantry.img + kmod/ +
 #                        kernelrelease). When unset (build.sh --no-kernel), the
 #                        image ships the stock Pi OS kernel unchanged.
@@ -42,6 +48,8 @@ die()  { echo "[customize] error: $*" >&2; exit 1; }
 [ -n "${SERVER_DIR:-}" ]         || die "SERVER_DIR not set"
 [ -d "$SERVER_DIR" ]             || die "server dir missing: $SERVER_DIR"
 
+: "${TARGET:=zero-w}"
+: "${GROW_MB:=0}"
 : "${HOSTNAME:=pantry}"
 : "${USERNAME:=pi}"
 : "${WIFI_COUNTRY:=US}"
@@ -64,6 +72,11 @@ LIB_DIR="/usr/local/lib/pantry-host"
 STATE_DIR="/var/lib/pantry-host"
 # Same idea for HomeBox, when the build includes it (HOMEBOX_DIR).
 HOMEBOX_LIB_DIR="/usr/local/lib/homebox"
+# And for the Telegram bots (BOTS_DIR). The rest of their programs come from the
+# package, under these folders beside it.
+BOTS_LIB_DIR="/usr/local/lib/pantry-bots"
+BOTS_PROGRAM_DIRS=( /usr/local/lib/hermes /usr/local/lib/node /usr/local/lib/pantry-mcp
+  /usr/local/lib/homebox-mcp )
 
 [ "$USERNAME" != "$SERVICE_USER" ] || die "USERNAME can't be '$SERVICE_USER': the server runs as that account"
 
@@ -79,9 +92,11 @@ if [ -n "$USER_PASSWORD" ]; then
 fi
 
 MOUNT_ROOT="$(mktemp -d /tmp/pantry-mount.XXXXXX)"
+GROW_LOOP=""
 
 cleanup() {
   set +e
+  [ -z "$GROW_LOOP" ] || losetup -d "$GROW_LOOP" 2>/dev/null
   log "cleaning up mounts"
   # Order matters: inner mount first, then the parent rootfs.
   for m in proc sys dev/pts dev boot/firmware ""; do
@@ -99,6 +114,20 @@ trap cleanup EXIT INT TERM
 # container. `mount -o loop,offset=…,sizelimit=…` lets the kernel allocate
 # a fresh loop device per filesystem without needing partition device nodes
 # to appear in /dev.
+if [ "$GROW_MB" -gt 0 ]; then
+  log "growing the root filesystem by $GROW_MB MB"
+  truncate -s "+${GROW_MB}M" "$IMAGE_PATH"
+  parted -s "$IMAGE_PATH" resizepart 2 100%
+  GROW_INFO="$(parted -m -s "$IMAGE_PATH" unit B print | awk -F: '/^2:/{gsub(/B/,""); print $2, $4; exit}')"
+  read -r GROW_START GROW_SIZE <<< "$GROW_INFO"
+  GROW_LOOP="$(losetup -f --show -o "$GROW_START" --sizelimit "$GROW_SIZE" "$IMAGE_PATH")"
+  # 1 means e2fsck fixed something, which is fine.
+  e2fsck -f -p "$GROW_LOOP" || [ $? -eq 1 ] || die "the OS image's root filesystem is damaged"
+  resize2fs "$GROW_LOOP"
+  losetup -d "$GROW_LOOP"
+  GROW_LOOP=""
+fi
+
 log "reading partition layout"
 PART_INFO="$(parted -m -s "$IMAGE_PATH" unit B print)"
 printf '%s\n' "$PART_INFO" | sed 's/^/  /'
@@ -235,7 +264,9 @@ ln -sf /etc/systemd/system/pantry-update-recover.service \
 # Harmless on a stock Pi with nothing wired: it drives bare pins, and GPIO3
 # idles high on its onboard pull-up so the button never false-fires. Skipped
 # cleanly when the hardware dir or dtc is absent.
-if [ -n "${HARDWARE_DIR:-}" ] && [ -f "$HARDWARE_DIR/pantry-status-led.dts" ]; then
+if [ "$TARGET" = pi5 ]; then
+  log "skipping status LED (the overlay is written for the Zero W's chip)"
+elif [ -n "${HARDWARE_DIR:-}" ] && [ -f "$HARDWARE_DIR/pantry-status-led.dts" ]; then
   if command -v dtc >/dev/null 2>&1; then
     log "installing status-LED overlay + daemon"
     dtc -@ -I dts -O dtb \
@@ -268,7 +299,10 @@ fi
 log "installing tailscale via chroot+qemu"
 # qemu-user-static is already registered via binfmt at the host level
 # (the host runs `tonistiigi/binfmt --install all` before invoking us).
-cp /usr/bin/qemu-arm-static "$MOUNT_ROOT/usr/bin/qemu-arm-static"
+# The Pi 5 builder container has the image's own architecture and needs neither.
+if [ "$TARGET" != pi5 ]; then
+  cp /usr/bin/qemu-arm-static "$MOUNT_ROOT/usr/bin/qemu-arm-static"
+fi
 
 mount -t proc proc "$MOUNT_ROOT/proc"
 mount -t sysfs sys "$MOUNT_ROOT/sys"
@@ -440,6 +474,60 @@ if [ -n "${HOMEBOX_DIR:-}" ]; then
   install -m 0644 "$HOMEBOX_DIR/homebox.service" "$MOUNT_ROOT/etc/systemd/system/homebox.service"
   ln -sf /etc/systemd/system/homebox.service \
     "$MOUNT_ROOT/etc/systemd/system/multi-user.target.wants/homebox.service"
+fi
+
+# Telegram bots (optional) ----------------------------------------------------
+# Hermes runs the Pantry bot. It reaches Pantry Host only through the MCP server,
+# which decides nothing about who may ask: the settings in hermes-pantry.yaml do,
+# so they live here with the programs, where the bot can't change them. The bot
+# stays off until the owner runs pantry-bot-setup, and no key is in the image.
+# The HomeBox bot works the same way; it comes along when the package has its MCP
+# server and the image has HomeBox.
+BOT_UNITS=()
+if [ -n "${BOTS_DIR:-}" ]; then
+  BOT_UNITS=( pantry-mcp hermes-pantry pantry-siri )
+  BOT_USERS="pantry-mcp hermes-pantry"
+  if [ -n "${HOMEBOX_DIR:-}" ] && tar -tf "$BOTS_TAR" usr/local/lib/homebox-mcp/homebox-mcp.mjs >/dev/null 2>&1; then
+    BOT_UNITS+=( homebox-mcp hermes-homebox homebox-siri )
+    BOT_USERS+=" hermes-homebox"
+  fi
+  log "installing the Telegram bots: ${BOT_UNITS[*]}"
+  echo "$BOTS_SHA256  $BOTS_TAR" | sha256sum -c --quiet - \
+    || die "the bots package was corrupted on its way into the container"
+  chroot "$MOUNT_ROOT" /usr/bin/env BOT_USERS="$BOT_USERS" /bin/bash -euc '
+    for u in $BOT_USERS; do
+      useradd --system --user-group --no-create-home --home-dir "/var/lib/$u" \
+        --shell /usr/sbin/nologin "$u"
+      [ "$(id -nG "$u")" = "$u" ]
+    done
+  '
+  tar -x -C "$MOUNT_ROOT" --numeric-owner --no-same-permissions --no-overwrite-dir -f "$BOTS_TAR"
+  install -d -m 0755 "$MOUNT_ROOT$BOTS_LIB_DIR"
+  install -m 0755 "$BOTS_DIR/make-key" "$BOTS_DIR/hermes-start" "$MOUNT_ROOT$BOTS_LIB_DIR/"
+  install -m 0644 "$BOTS_DIR/hermes-pantry.yaml" "$BOTS_DIR/siri-relay.mjs" "$MOUNT_ROOT$BOTS_LIB_DIR/"
+  install -m 0755 "$BOTS_DIR/pantry-bot-setup" "$BOTS_DIR/pantry-siri-setup" "$MOUNT_ROOT/usr/local/sbin/"
+  install -d -m 0700 "$MOUNT_ROOT/etc/pantry-bots"
+  if [[ " ${BOT_UNITS[*]} " == *" hermes-homebox "* ]]; then
+    install -m 0644 "$BOTS_DIR/hermes-homebox.yaml" "$BOTS_DIR/hermes-homebox.soul.md" "$MOUNT_ROOT$BOTS_LIB_DIR/"
+    # homebox-mcp.service is given these cache folders, and can start before the bot does.
+    chroot "$MOUNT_ROOT" /bin/bash -euc '
+      for d in "" /.hermes /.hermes/cache /.hermes/cache/images /.hermes/cache/documents; do
+        install -d -m 0700 -o hermes-homebox -g hermes-homebox "/var/lib/hermes-homebox$d"
+      done
+    '
+  fi
+  for unit in "${BOT_UNITS[@]}"; do
+    install -m 0644 "$BOTS_DIR/$unit.service" "$MOUNT_ROOT/etc/systemd/system/$unit.service"
+    ln -sf "/etc/systemd/system/$unit.service" \
+      "$MOUNT_ROOT/etc/systemd/system/multi-user.target.wants/$unit.service"
+  done
+  # They have to run on this system, not only in the container they were built in.
+  chroot "$MOUNT_ROOT" /usr/local/lib/node/bin/node --version >/dev/null \
+    || die "Node doesn't run on this Pi OS"
+  chroot "$MOUNT_ROOT" /usr/bin/env HOME=/tmp/h HERMES_HOME=/tmp/h/.hermes PYTHONDONTWRITEBYTECODE=1 \
+    /bin/sh -c 'cd /usr/local/lib/hermes/app && ../venv/bin/python -m hermes_cli.main --version' >/dev/null \
+    || die "Hermes doesn't run on this Pi OS"
+  rm -rf "$MOUNT_ROOT/tmp/h"
 fi
 
 # Done with chroot mounts.
@@ -622,6 +710,13 @@ elif [ ! -f "$CMDLINE" ]; then
   warn "$CMDLINE not found — WiFi regulatory domain not set"
 fi
 
+# Pi firmware turns the kernel's memory accounting off unless asked, and systemd
+# then ignores MemoryMax= without a word.
+if [ "$TARGET" = pi5 ] && ! grep -q "cgroup_enable=memory" "$CMDLINE"; then
+  log "turning on memory limits for services via cmdline.txt"
+  sed -i "1 s|\$| cgroup_enable=memory|" "$CMDLINE"
+fi
+
 # Boot-time optimization -----------------------------------------------------
 # This single-core ARMv6 board can't hit single-digit seconds (WiFi assoc +
 # ARMv6 kernel/systemd alone exceed that), but it ships with a self-inflicted
@@ -664,8 +759,13 @@ fi
 #    the auto-probes are flipped off and our settings appended under [all]. The
 #    legacy framebuffer console still backs the stock getty login on tty1
 #    without vc4-kms-v3d.
+#    Not on a Pi 5: it has the memory and speed to spare, its kernel may need
+#    the initramfs to start from an NVMe drive, and a working monitor is worth
+#    having when something goes wrong.
 CONFIG="$MOUNT_ROOT/boot/firmware/config.txt"
-if [ -f "$CONFIG" ]; then
+if [ "$TARGET" = pi5 ]; then
+  log "keeping the stock config.txt and graphics modules"
+elif [ -f "$CONFIG" ]; then
   log "trimming config.txt for headless fast boot"
   sed -i \
     -e 's/^dtoverlay=vc4-kms-v3d/#&/' \
@@ -706,6 +806,7 @@ fi
 # is harmless there). Audio, camera/V4L2, and the DRM/vc4 graphics stack have
 # no use on a headless server and each costs coldplug time + RAM on the 512 MB
 # Zero W.
+if [ "$TARGET" != pi5 ]; then
 log "blacklisting audio/camera/v4l2/drm modules"
 cat > "$MOUNT_ROOT/etc/modprobe.d/pantry-headless.conf" <<'BLACKLIST'
 # Pantry Host — headless appliance: don't autoload display/audio/camera stacks.
@@ -721,6 +822,7 @@ blacklist v3d
 blacklist drm_kms_helper
 blacklist drm
 BLACKLIST
+fi
 
 # 3. Mask services stock Pi OS Lite enables but a headless pantry server never
 #    uses. Masking (symlink → /dev/null) is the offline-safe `systemctl mask`:
@@ -779,16 +881,17 @@ BLACKLIST
 #    but this is stock Pi OS's own resize and must stay), avahi-daemon (resolves
 #    pantry.local — the whole point), and wpa_supplicant (NetworkManager drives
 #    WiFi through it via D-Bus; masking it kills WiFi).
+#    A Pi 5 does have an EEPROM bootloader, and its updates matter for starting
+#    from NVMe, so rpi-eeprom-update stays on there. So do the two console units.
 log "masking unused services for faster boot"
-for unit in \
+ZERO_W_ONLY=( rpi-eeprom-update.service console-setup.service keyboard-setup.service )
+[ "$TARGET" != pi5 ] || ZERO_W_ONLY=()
+for unit in "${ZERO_W_ONLY[@]}" \
   NetworkManager-wait-online.service \
   ModemManager.service \
   triggerhappy.service \
-  rpi-eeprom-update.service \
   bluetooth.service \
   hciuart.service \
-  console-setup.service \
-  keyboard-setup.service \
   udisks2.service \
   dphys-swapfile.service \
   nfs-client.target \
@@ -868,6 +971,11 @@ PORTALDROP
     install -D -m 0644 "$MOUNT_ROOT/etc/systemd/system/pantry-server.service.d/wifi-portal.conf" \
       "$MOUNT_ROOT/etc/systemd/system/homebox.service.d/wifi-portal.conf"
   fi
+  # So do the bots and their MCP servers.
+  for unit in ${BOT_UNITS[@]+"${BOT_UNITS[@]}"}; do
+    install -D -m 0644 "$MOUNT_ROOT/etc/systemd/system/pantry-server.service.d/wifi-portal.conf" \
+      "$MOUNT_ROOT/etc/systemd/system/$unit.service.d/wifi-portal.conf"
+  done
 
   # NM reads extra dnsmasq config for shared-mode APs from this dir; the daemon
   # writes the captive `address=/#/10.42.0.1` rule into it at runtime.
@@ -968,6 +1076,12 @@ LOOSE="$(find "$MOUNT_ROOT$LIB_DIR" "${HOMEBOX_PATHS[@]}" "$MOUNT_ROOT/usr/local
   "$MOUNT_ROOT/etc/systemd/system" "$MOUNT_ROOT/etc/sudoers.d" -maxdepth 1 \
   ! -type l \( ! -uid 0 -o -perm /022 \))"
 [ -z "$LOOSE" ] || die "not root-owned, or writable by others: $LOOSE"
+# The bots' programs are whole trees that run code from every folder in them.
+if [ -n "${BOTS_DIR:-}" ]; then
+  LOOSE="$(cd "$MOUNT_ROOT" && find "${BOTS_PROGRAM_DIRS[@]/#/.}" ".$BOTS_LIB_DIR" ./usr/local/sbin \
+    ! -type l \( ! -uid 0 -o -perm /022 \) | head -n 5)"
+  [ -z "$LOOSE" ] || die "not root-owned, or writable by others: $LOOSE"
+fi
 # (pantry-server.service itself still names /home/pi; pi-image.conf overrides it.)
 if grep -rlE --exclude=pantry-server.service '^Exec[A-Za-z]*=.*(/home/|/var/lib/)' \
     "$MOUNT_ROOT/etc/systemd/system"; then

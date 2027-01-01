@@ -536,6 +536,7 @@ SHOW_COCKTAILDB=true                                            # default true, 
 GRAPHQL_PORT=4001                                               # default 4001
 DEFAULT_THEME=claude                                            # auto-set by launch.json
 MCP_PORT=5001                                                   # default 5001, MCP HTTP mode
+MCP_HOST=0.0.0.0                                                # MCP HTTP: 127.0.0.1 keeps it to programs on this machine
 MCP_API_KEY=                                                    # optional, bearer auth for MCP HTTP
 ATPROTO_PUBLISH_DRY_RUN=false                                   # Share to Bluesky: false = real publishes; default dry-run everywhere except 127.0.0.1
 ATPROTO_CLIENT_ID=                                              # optional, OAuth sovereignty: your own hosted client-metadata.json URL (disables the pantryhost.app broker). See docs/self-hosted-oauth.md

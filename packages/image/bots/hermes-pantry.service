@@ -1,0 +1,43 @@
+[Unit]
+Description=Pantry Host Telegram bot (Hermes)
+Documentation=https://github.com/jpdevries/pantry-host/blob/main/packages/image/README.md
+After=network-online.target pantry-mcp.service
+Wants=pantry-mcp.service
+# Off until the owner has run `sudo pantry-bot-setup`.
+ConditionPathExists=/etc/pantry-bots/hermes-pantry.env
+# Keep trying: the clock or the network may not be right for a while after boot.
+StartLimitIntervalSec=0
+
+[Service]
+User=hermes-pantry
+Group=hermes-pantry
+StateDirectory=hermes-pantry
+StateDirectoryMode=0700
+UMask=0077
+WorkingDirectory=/usr/local/lib/hermes/app
+# Root reads these two; the bot's account can't open them.
+EnvironmentFile=/etc/pantry-bots/pantry-mcp-key.env
+EnvironmentFile=/etc/pantry-bots/hermes-pantry.env
+# Hermes's own web API, for the Siri relay on this Pi. As root (+): its key, once per card.
+ExecStartPre=+/usr/local/lib/pantry-bots/make-key /etc/pantry-bots/hermes-pantry-api-key.env API_SERVER_KEY
+EnvironmentFile=-/etc/pantry-bots/hermes-pantry-api-key.env
+Environment=API_SERVER_ENABLED=true
+Environment=API_SERVER_HOST=127.0.0.1
+Environment=API_SERVER_PORT=8643
+ExecStart=/usr/local/lib/pantry-bots/hermes-start hermes-pantry
+Restart=always
+RestartSec=15s
+
+MemoryMax=900M
+OOMScoreAdjust=700
+Nice=10
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+
+[Install]
+WantedBy=multi-user.target

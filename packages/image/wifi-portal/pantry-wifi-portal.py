@@ -62,6 +62,9 @@ RETRY_EVERY = int(os.environ.get("WIFI_PORTAL_RETRY_EVERY", "300"))
 # but not for ever: a phone can sit on the hotspot unattended.
 RETRY_IDLE = int(os.environ.get("WIFI_PORTAL_RETRY_IDLE", "180"))
 RETRY_MAX_WAIT = RETRY_EVERY * 3
+# How long a network cable gets to be noticed at boot. Only on boards that have
+# an Ethernet port; the others don't wait at all.
+CABLE_GRACE = int(os.environ.get("WIFI_PORTAL_CABLE_GRACE", "15"))
 
 
 # --- shared state --------------------------------------------------------
@@ -141,6 +144,25 @@ def online():
         line in ("wifi:connected", "ethernet:connected")
         for line in proc.stdout.splitlines()
     )
+
+
+def ethernet_states():
+    """NM's state for each Ethernet device; empty on a board without a port."""
+    proc = nm(["-t", "-f", "TYPE,STATE", "device"], timeout=10)
+    return [
+        line.partition(":")[2]
+        for line in proc.stdout.splitlines()
+        if line.startswith("ethernet:")
+    ]
+
+
+def cable_plugged_in():
+    """NM calls an Ethernet device without a cable "unavailable"."""
+    return any(s not in ("unavailable", "unmanaged") for s in ethernet_states())
+
+
+def cable_online():
+    return "connected" in ethernet_states()
 
 
 def wait_until(check, seconds, delay=2):
@@ -377,6 +399,22 @@ def retry_loop():
         if retry_saved_networks():
             return
         opened = time.monotonic()
+
+
+def cable_loop():
+    """Close the portal once a cable puts the device online: someone who plugs
+    one in has no reason to visit the page."""
+    while not stop.wait(5):
+        if not cable_online():
+            continue
+        with _lock:
+            if state["in_flight"]:
+                continue
+            state["in_flight"] = True
+        log("online by cable; closing the portal")
+        nm(["connection", "down", AP_CON_NAME], check=False)
+        remove_captive_dns()
+        stop.set()
 
 
 def rescan_worker():
@@ -1185,6 +1223,13 @@ def main():
             state["phase"] = "failed"
             state["message"] = SAVED_UNREACHABLE
     else:
+        if ethernet_states() and wait_until(cable_plugged_in, CABLE_GRACE):
+            log("network cable plugged in; waiting for it to connect")
+            if wait_until(cable_online, JOIN_GRACE):
+                log("online by cable; no portal needed")
+                return 0
+        if stop.is_set():
+            return 0
         log("no saved WiFi network — bringing up the captive portal")
 
     if not wait_until(radio_ready, 60):
@@ -1207,6 +1252,8 @@ def main():
 
     if saved:
         threading.Thread(target=retry_loop, daemon=True).start()
+    if ethernet_states():
+        threading.Thread(target=cable_loop, daemon=True).start()
 
     stop.wait()  # set by a worker on success, or by SIGTERM/SIGINT
     log("stopping portal HTTP server")

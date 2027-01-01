@@ -1,0 +1,42 @@
+# The HomeBox bot. Copied over the bot's own settings on every start.
+_config_version: 61
+model: {provider: anthropic, default: claude-sonnet-5-6}
+mcp_servers:
+  homebox:
+    url: "http://127.0.0.1:5002/mcp"
+    headers: {Authorization: "Bearer ${MCP_API_KEY}"}
+    timeout: 60
+    connect_timeout: 20
+    # Notices a restarted MCP server sooner.
+    keepalive_interval: 15
+    tools:
+      # An allowlist. The bot must never be able to delete, so
+      # homebox_delete_entity doesn't belong here. homebox_add_telegram_photo
+      # only works beside another bot program; homebox_add_photo does its job.
+      include: [homebox_search_items, homebox_get_item, homebox_list_locations, homebox_location_contents, homebox_add_photo, homebox_create_location, homebox_create_item, homebox_move_item, homebox_update_entity]
+      resources: false
+      prompts: false
+platform_toolsets: {api_server: [homebox], telegram: [homebox], cli: [homebox]}
+agent:
+  # Show the model the photo itself, along with the path to attach it from.
+  image_input_mode: native
+  reasoning_effort: medium
+  disabled_toolsets: [web, search, x_search, vision, video, image_gen, video_gen, computer_use, terminal, skills, browser, cronjob, file, tts, todo, memory, session_search, connections, project, bot_room, desktop_ui, onboarding, catalog, clarify, code_execution, delegation, kanban, discord, discord_admin, debugging, safe, mobile_device]
+tools: {tool_search: {enabled: "off"}}
+memory: {memory_enabled: false, user_profile_enabled: false, nudge_interval: 0}
+skills: {creation_nudge_interval: 0}
+auxiliary: {background_review: {enabled: false}}
+plugins: {auto_apply: false, auto_update_check_hours: 0}
+security: {allow_lazy_installs: false}
+auth: {adopt_external_logins: false}
+telemetry: {shared_metrics: {enabled: false, send: false}}
+# Strangers get silence. Who may talk to the bot is TELEGRAM_ALLOWED_USERS.
+unauthorized_dm_behavior: ignore
+platforms:
+  telegram:
+    extra:
+      allow_admin_from: ["0"]            # no real user: nobody is an admin
+      user_allowed_commands: [new, stop]
+      group_allow_admin_from: ["0"]
+      group_user_allowed_commands: [new, stop]
+      command_menu: {max_commands: 4, priority_mode: replace, priority: [new, stop, help, whoami]}

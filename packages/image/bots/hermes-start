@@ -1,0 +1,22 @@
+#!/bin/sh
+# hermes-start NAME — run one Hermes bot from the shared, read-only program folder.
+set -eu
+NAME="$1"
+export HOME="/var/lib/$NAME"
+export HERMES_HOME="$HOME/.hermes"
+export HERMES_DISABLE_LAZY_INSTALLS=1 HERMES_SUPERVISED_CHILD=1 PYTHONDONTWRITEBYTECODE=1
+
+# Put the settings back on every start. They decide which tools the bot has, so
+# nothing the bot writes to its own folder may change them for good.
+# (The HomeBox MCP server is given these two cache folders, so they have to exist.)
+mkdir -p "$HERMES_HOME/cache/images" "$HERMES_HOME/cache/documents"
+rm -f "$HERMES_HOME/config.yaml" "$HERMES_HOME/.env"
+cp "/usr/local/lib/pantry-bots/$NAME.yaml" "$HERMES_HOME/config.yaml"
+# Who the bot is, when it has instructions of its own; otherwise Hermes writes its usual ones.
+if [ -f "/usr/local/lib/pantry-bots/$NAME.soul.md" ]; then
+  rm -f "$HERMES_HOME/SOUL.md"
+  cp "/usr/local/lib/pantry-bots/$NAME.soul.md" "$HERMES_HOME/SOUL.md"
+fi
+
+cd /usr/local/lib/hermes/app
+exec /usr/local/lib/hermes/venv/bin/python -m hermes_cli.main gateway run

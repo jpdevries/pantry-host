@@ -1582,3 +1582,23 @@ body:focus-within .pantry-review button kbd {
     transition: none;
   }
 }
+
+/* One left edge for the header, the page content and the footer: each starts
+   where a 64rem (max-w-5xl) frame with the page gutter would. Unlayered, so it
+   wins over Tailwind's padding utilities. */
+.shell-frame {
+  padding-inline: 1rem;
+}
+@media (min-width: 48rem) {
+  .shell-frame {
+    padding-inline: 2rem;
+  }
+}
+@media (min-width: 64rem) {
+  .shell-frame {
+    padding-inline: calc((100% - 64rem) / 2 + 2rem);
+  }
+  .shell-frame-end {
+    right: calc((100% - 64rem) / 2 + 2rem);
+  }
+}

@@ -23,7 +23,7 @@ export function Docker() {
       <h2 className="text-3xl sm:text-4xl font-bold text-center mb-4">
         One command to&nbsp;self&#8209;host
       </h2>
-      <p className="text-center text-[var(--color-text-secondary)] text-sm sm:text-base max-w-2xl mx-auto mb-10 leading-relaxed">
+      <p className="text-center text-[var(--color-text-secondary)] text-sm sm:text-base max-w-2xl mx-auto mb-12 leading-relaxed">
         Clone the repo, run <code className="font-mono text-[var(--color-text-primary)]">docker compose up</code>,
         and open <code className="font-mono text-[var(--color-text-primary)]">localhost:3000</code>.
         The app and API start together with an embedded SQLite&nbsp;database &mdash; nothing
@@ -60,7 +60,7 @@ export function RaspberryPi() {
       <h2 className="text-3xl sm:text-4xl font-bold text-center mb-4">
         No Worries with a Pi&nbsp;Zero&nbsp;W
       </h2>
-      <p className="text-center text-[var(--color-text-secondary)] text-sm sm:text-base max-w-2xl mx-auto mb-10 leading-relaxed">
+      <p className="text-center text-[var(--color-text-secondary)] text-sm sm:text-base max-w-2xl mx-auto mb-12 leading-relaxed">
         Most self&#8209;hosted apps require Docker, a separate database, and a Node&nbsp;runtime
         humming in the background. Pantry&nbsp;Host&rsquo;s backend is a single ~3&nbsp;MB Rust
         binary with the app and an embedded SQLite database baked&nbsp;in &mdash; no Docker,

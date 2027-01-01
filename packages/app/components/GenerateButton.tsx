@@ -113,7 +113,7 @@ export default function GenerateButton({ ingredientCount, cookware = [] }: Props
         disabled={loading || ingredientCount === 0}
         aria-busy={loading}
         aria-describedby={error ? 'generate-note generate-error' : 'generate-note'}
-        className="btn-primary text-base px-8 py-4 disabled:opacity-50 disabled:cursor-not-allowed"
+        className="btn-secondary text-base px-8 py-4 disabled:opacity-50 disabled:cursor-not-allowed"
       >
         {loading ? (
           <>

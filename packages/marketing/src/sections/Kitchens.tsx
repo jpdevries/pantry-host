@@ -30,7 +30,7 @@ export default function Kitchens() {
       <h2 className="text-3xl sm:text-4xl font-bold text-center mb-4">
         Kitchens for&nbsp;Everyone
       </h2>
-      <p className="text-center text-[var(--color-text-secondary)] text-sm sm:text-base max-w-2xl mx-auto mb-10 leading-relaxed">
+      <p className="text-center text-[var(--color-text-secondary)] text-sm sm:text-base max-w-2xl mx-auto mb-12 leading-relaxed">
         Your home kitchen, Grandma&rsquo;s house, a catering gig.
         Each kitchen has its own pantry, recipes, menus, cookware, and grocery&nbsp;list.
         Available on all three&nbsp;tiers.

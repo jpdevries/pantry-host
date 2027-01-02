@@ -1,3 +1,5 @@
+import PiFive from './PiFive';
+
 function IconDocker({ size = 32 }: { size?: number }) {
   return (
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 512" width={size} height={size} fill="currentColor" aria-hidden="true">
@@ -93,6 +95,7 @@ export function RaspberryPi() {
           </p>
         </div>
       </div>
+      <PiFive />
       <p className="text-center text-xs text-[var(--color-text-secondary)] mt-6">
         ARMv6, ARMv7, and ARM64 &mdash; every Raspberry&nbsp;Pi is&nbsp;covered.
       </p>
